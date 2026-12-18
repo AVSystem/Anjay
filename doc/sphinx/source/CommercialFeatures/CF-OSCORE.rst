@@ -151,52 +151,40 @@ Security Object Instance. The object link is realized by a proper setting
 Persisting OSCORE state
 ^^^^^^^^^^^^^^^^^^^^^^^
 
-The OSCORE state can be persisted and restored similarly to other
-Anjay's pre-implemented objects. Let's reuse and extend
-:doc:`../AdvancedTopics/AT-Persistence` tutorial to provide an example.
-
-.. note::
-   When calling ``anjay_security_object_restore()``, a check is performed
-   if a linked OSCORE Object Instance ID is a valid entry in the Data Model.
-   Therefore the OSCORE Object has to be restored first.
+The example uses the persistence open and close callbacks to save OSCORE
+and other built-in object state in two alternating files. It restores
+that state after installing the Security, Server, and OSCORE objects.
+If both files are absent, the example uses its initial settings.
+If a file is present and restore fails, the example reports an error and exits.
 
 .. highlight:: c
 .. snippet-source:: examples/commercial-features/CF-OSCORE/src/main.c
-    :emphasize-lines: 1-4
 
-    if (avs_is_err(anjay_oscore_object_persist(anjay, file_stream))) {
-        avs_log(tutorial, ERROR, "Could not persist OSCORE Object");
-        goto finish;
+    static bool persistence_exists(void) {
+        struct stat info;
+        bool file_A_exists = lstat(PERSISTENCE_FILENAME_LOC_A, &info) == 0;
+        bool file_B_exists = lstat(PERSISTENCE_FILENAME_LOC_B, &info) == 0;
+
+        return file_A_exists || file_B_exists;
     }
 
-    if (avs_is_err(anjay_security_object_persist(anjay, file_stream))) {
-        avs_log(tutorial, ERROR, "Could not persist Security Object");
-        goto finish;
+    // ...
+
+    if (persistence_exists()) {
+        if (avs_is_err(anjay_persistence_restore_state(g_anjay))) {
+            avs_log(tutorial, ERROR, "Could not restore Anjay state.");
+            goto cleanup;
+        }
+    } else {
+        avs_log(tutorial, INFO,
+                "No persistence files. Using default settings.");
+        if (initialize_objects_with_default_settings(g_anjay)) {
+            goto cleanup;
+        }
     }
 
-    if (avs_is_err(anjay_server_object_persist(anjay, file_stream))) {
-        avs_log(tutorial, ERROR, "Could not persist Server Object");
-        goto finish;
-    }
-
-.. highlight:: c
-.. snippet-source:: examples/commercial-features/CF-OSCORE/src/main.c
-    :emphasize-lines: 1-4
-
-    if (avs_is_err(anjay_oscore_object_restore(anjay, file_stream))) {
-        avs_log(tutorial, ERROR, "Could not restore OSCORE Object");
-        goto finish;
-    }
-
-    if (avs_is_err(anjay_security_object_restore(anjay, file_stream))) {
-        avs_log(tutorial, ERROR, "Could not restore Security Object");
-        goto finish;
-    }
-
-    if (avs_is_err(anjay_server_object_restore(anjay, file_stream))) {
-        avs_log(tutorial, ERROR, "Could not restore Server Object");
-        goto finish;
-    }
+For details on how to set up persistence, see
+:doc:`/AdvancedTopics/AT-Persistence`.
 
 .. note::
 

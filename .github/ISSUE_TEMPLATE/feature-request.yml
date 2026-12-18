@@ -1,0 +1,90 @@
+# Copyright 2017-2026 AVSystem <avsystem@avsystem.com>
+# AVSystem Anjay LwM2M SDK
+# All rights reserved.
+#
+# Licensed under AVSystem Anjay LwM2M Client SDK - Non-Commercial License.
+# See the attached LICENSE file for details.
+
+name: Feature request
+description: Suggest an idea or improvement for Anjay
+title: "[FEATURE] "
+labels: ["enhancement"]
+assignees: []
+
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for suggesting an improvement to Anjay.
+
+        Please describe the problem you are trying to solve and the outcome you would like to achieve.
+        Focusing on the use case rather than a specific implementation helps us evaluate the proposal and consider alternative solutions.
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or use case
+      description: |
+        What problem are you trying to solve?
+
+        Please describe the use case, limitation, or workflow that motivates this request.
+      placeholder: |
+        Currently, when ...
+        This makes it difficult to ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposed-solution
+    attributes:
+      label: Proposed solution
+      description: |
+        Describe the behavior or capability you would like Anjay to provide.
+
+        You do not need to provide a detailed technical design.
+      placeholder: |
+        I would like Anjay to ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+      description: |
+        Have you considered any alternative solutions or workarounds?
+
+        If there is a workaround you currently use, please describe it here.
+    validations:
+      required: false
+
+  - type: textarea
+    id: api-example
+    attributes:
+      label: Example API or usage
+      description: |
+        If applicable, show how you imagine this feature could be used.
+
+        This is only a suggestion — the final API or implementation may differ.
+      placeholder: |
+        ```c
+        // Example usage
+        ```
+    validations:
+      required: false
+
+  - type: textarea
+    id: additional-context
+    attributes:
+      label: Additional context
+      description: |
+        Add any other information that may help us understand the request.
+
+        For example:
+        - relevant LwM2M specification sections,
+        - links to related implementations,
+        - diagrams,
+        - interoperability requirements,
+        - hardware or platform constraints.
+    validations:
+      required: false

@@ -39,35 +39,28 @@ int anjay_access_control_install(anjay_t *anjay);
  * Removes all instances of Access Control Object, leaving it in an empty state.
  *
  * @param anjay ANJAY object with the Access Control module installed
- */
-void anjay_access_control_purge(anjay_t *anjay);
-
-/**
- * Dumps Access Control Object Instances to the @p out_stream.
  *
- * @param anjay         ANJAY object with the Access Control module installed
- * @param out_stream    stream to write to
- * @returns AVS_OK in case of success, or an error code.
+ * @returns 0 if the object was purged, is not installed or is already empty;
+ * a negative value if a transaction is active or scheduling persistence fails.
  */
-avs_error_t anjay_access_control_persist(anjay_t *anjay,
-                                         avs_stream_t *out_stream);
+int anjay_access_control_purge(anjay_t *anjay);
 
+#ifdef ANJAY_WITH_RESTORE_LEGACY_STATE_API
 /**
  * Tries to restore Access Control Object Instances from given @p in_stream.
+ *
+ * Use this function in the @ref anjay_restore_legacy_state_cb_t callback to
+ * read this module's state from legacy persistence data. If several modules
+ * share one stream, restore them in the order in which their data was
+ * originally stored.
  *
  * @param anjay         ANJAY object with the Access Control module installed
  * @param in_stream     stream used for reading Access Control Object Instances
  * @returns AVS_OK in case of success, or an error code.
  */
-avs_error_t anjay_access_control_restore(anjay_t *anjay,
-                                         avs_stream_t *in_stream);
-
-/**
- * Checks whether the Access Control Object from Anjay instance has been
- * modified since last successful call to @ref anjay_access_control_persist or
- * @ref anjay_access_control_restore.
- */
-bool anjay_access_control_is_modified(anjay_t *anjay);
+avs_error_t anjay_access_control_restore_legacy(anjay_t *anjay,
+                                                avs_stream_t *in_stream);
+#endif // ANJAY_WITH_RESTORE_LEGACY_STATE_API
 
 /**
  * Assign permissions for Instance /OID/IID to a particular server.

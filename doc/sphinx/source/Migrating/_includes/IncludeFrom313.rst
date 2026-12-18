@@ -36,3 +36,24 @@ this behavior, Anjay now applies the Client Hold Off Time resource in this
 scenario as well.
 
 To avoid additional delay, adjust resource ``/1/x/11`` as needed.
+
+Restoring EST state
+-------------------
+
+Previously, restoring EST state loaded the saved credentials and the
+certificate's provisioning time. Anjay checked whether Simple Re-enrollment
+(SREN) was due later, during server activation or registration updates.
+
+In Anjay 3.14, restoring EST state also schedules the next SREN attempt if
+re-enrollment is enabled. Anjay calculates when to re-enroll from the
+certificate's provisioning and expiration times and the re-enrollment
+configuration. It then uses the real-time clock to calculate the delay and
+schedules the attempt on the monotonic clock.
+
+To ensure that Anjay schedules re-enrollment at the correct time, synchronize
+the real-time clock BEFORE restoring EST state.
+
+.. note::
+
+   For details on clock synchronization, see
+   :doc:`/PortingGuideForNonPOSIXPlatforms/TimeAPI`.

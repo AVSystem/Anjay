@@ -536,10 +536,6 @@ static int drop_oldest_queued_notification(anjay_unlocked_t *anjay,
                        "no queued notifications");
 
     if (avs_coap_exchange_id_valid(oldest->notify_exchange_id)) {
-        anjay_log(WARNING, "Stored notification queue is full, but the oldest "
-                           "notification cannot be dropped because it is "
-                           "currently being processed in an active Notify "
-                           "exchange; the new notification will be skipped");
         return -1;
     }
 
@@ -645,6 +641,14 @@ insert_new_value(anjay_observe_connection_entry_t *conn_state,
         case NOTIFY_QUEUE_DROP_OLDEST:
             assert(observe->notify_queue_limit != 0);
             if (drop_oldest_queued_notification(anjay, observe)) {
+                anjay_log(
+                        WARNING,
+                        _("Stored notification queue is full, skipping new ")
+                                _("notification for SSID ") "%u" _(
+                                        ", limit: ") "%zu" _(", oldest Notify "
+                                                             "still active"),
+                        _anjay_server_ssid(conn_state->conn_ref.server),
+                        observe->notify_queue_limit);
                 return INSERT_NEW_VALUE_SKIPPED; // shouldn't be treated as a
                                                  // error in the layer above
             }
@@ -1478,10 +1482,9 @@ static int observe_handle(anjay_connection_ref_t ref,
     anjay_unlocked_t *anjay = _anjay_from_server(ref.server);
     const avs_time_real_t timestamp = avs_time_real_now();
 
-    AVS_SORTED_SET_ELEM(anjay_observation_t) observation = NULL;
+    AVS_SORTED_SET_ELEM(anjay_observation_t) observation;
     anjay_msg_details_t response_details;
     anjay_batch_t **batches = NULL;
-    int send_result = -1;
     int result = read_observation_values(anjay, paths, request->action,
                                          _anjay_server_ssid(ref.server),
                                          &timestamp, &batches);
@@ -1510,23 +1513,28 @@ static int observe_handle(anjay_connection_ref_t ref,
     // No matter if we succeeded with adding the observation to internal
     // state or not, as long as we have some payload, we may as well just
     // "process the request as usual" (RFC 7641, section 4.1).
-    send_result = send_initial_response(anjay, &response_details, request,
-                                        paths->count,
-                                        cast_to_const_batch_array(batches));
+    int send_result = send_initial_response(anjay, &response_details, request,
+                                            paths->count,
+                                            cast_to_const_batch_array(batches));
 
     if (result || send_result) {
-        observe_remove_entry(ref, &request->observe->token);
-        if (conn_ptr && *conn_ptr) {
-            delete_connection_if_empty(conn_ptr);
+        // On success, avs_coap_observe_cancel() calls
+        // _anjay_observe_cancel_handler() to remove the Anjay entry.
+        if (result
+                || avs_is_err(avs_coap_observe_cancel(
+                           _anjay_connection_get_coap(ref),
+                           *request->observe))) {
+            observe_remove_entry(ref, &request->observe->token);
+            if (conn_ptr && *conn_ptr) {
+                delete_connection_if_empty(conn_ptr);
+            }
         }
     }
     delete_batch_array(&batches, paths->count);
 
-    if (result && !send_result) {
-        // we sent the response as if it was a read request
-        result = 0;
-    }
-    return result;
+    // avs_coap sends an error if building the response failed. If only
+    // observation registration failed, avs_coap sends a normal Read response.
+    return send_result;
 }
 
 int _anjay_observe_handle(anjay_connection_ref_t ref,

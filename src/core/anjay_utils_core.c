@@ -26,11 +26,14 @@
 #include <anjay_modules/anjay_servers.h>
 
 #include <avsystem/commons/avs_errno.h>
+#include <avsystem/commons/avs_memory.h>
 #include <avsystem/commons/avs_persistence.h>
 #include <avsystem/commons/avs_url.h>
 #include <avsystem/commons/avs_utils.h>
 
 VISIBILITY_SOURCE_BEGIN
+
+// defined(ANJAY_WITH_EST_ENGINE_SUPPORT)
 
 typedef enum {
     URL_PARSE_HINT_NONE,
@@ -457,7 +460,7 @@ _anjay_transport_info_by_uri_scheme(const char *uri_or_scheme) {
         }
     }
 
-    anjay_log(WARNING, _("unsupported URI scheme: ") "%s", uri_or_scheme);
+    anjay_log(DEBUG, _("unsupported URI scheme: ") "%s", uri_or_scheme);
     return NULL;
 }
 

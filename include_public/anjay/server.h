@@ -84,8 +84,11 @@ int anjay_server_object_add_instance(anjay_t *anjay,
  * Removes all instances of Server Object leaving it in an empty state.
  *
  * @param anjay Anjay instance with Server Object installed to purge.
+ *
+ * @returns 0 if the object was purged, is not installed or is already empty;
+ * a negative value if a transaction is active or scheduling persistence fails.
  */
-void anjay_server_object_purge(anjay_t *anjay);
+int anjay_server_object_purge(anjay_t *anjay);
 
 /**
  * Retrieves a list of SSIDs currently present in the Server object. The SSIDs
@@ -98,8 +101,9 @@ void anjay_server_object_purge(anjay_t *anjay);
  *
  * The returned list pointer shall be considered invalidated by any call to @ref
  * anjay_sched_run, @ref anjay_serve, @ref anjay_server_object_add_instance,
- * @ref anjay_server_object_purge, @ref anjay_server_object_restore, or, if
- * called from within some callback handler, on return from that handler.
+ * @ref anjay_server_object_purge, @ref anjay_persistence_restore_state, @ref
+ * anjay_server_object_restore_legacy, or, if called from within some callback
+ * handler, on return from that handler.
  *
  * If a transaction on the Server object is currently ongoing (e.g., during
  * Bootstrap), last known state from before the transaction will be returned.
@@ -116,35 +120,25 @@ void anjay_server_object_purge(anjay_t *anjay);
  */
 AVS_LIST(const anjay_ssid_t) anjay_server_get_ssids(anjay_t *anjay);
 
-/**
- * Dumps Server Object Instances into the @p out_stream .
- *
- * @param anjay         Anjay instance with Server Object installed.
- * @param out_stream    Stream to write to.
- * @return AVS_OK in case of success, or an error code.
- */
-avs_error_t anjay_server_object_persist(anjay_t *anjay,
-                                        avs_stream_t *out_stream);
-
+#ifdef ANJAY_WITH_RESTORE_LEGACY_STATE_API
 /**
  * Attempts to restore Server Object Instances from specified @p in_stream .
  *
  * Note: if restore fails, then Server Object will be left untouched, on
  * success though all Instances stored within the Object will be purged.
  *
+ * Use this function in the @ref anjay_restore_legacy_state_cb_t callback to
+ * read this module's state from legacy persistence data. If several modules
+ * share one stream, restore them in the order in which their data was
+ * originally stored.
+ *
  * @param anjay     Anjay instance with Server Object installed.
  * @param in_stream Stream to read from.
  * @return AVS_OK in case of success, or an error code.
  */
-avs_error_t anjay_server_object_restore(anjay_t *anjay,
-                                        avs_stream_t *in_stream);
-
-/**
- * Checks whether the Server Object from Anjay instance has been modified since
- * last successful call to @ref anjay_server_object_persist or @ref
- * anjay_server_object_restore.
- */
-bool anjay_server_object_is_modified(anjay_t *anjay);
+avs_error_t anjay_server_object_restore_legacy(anjay_t *anjay,
+                                               avs_stream_t *in_stream);
+#endif // ANJAY_WITH_RESTORE_LEGACY_STATE_API
 
 /**
  * Installs the Server Object in an Anjay instance.

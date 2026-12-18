@@ -1063,6 +1063,10 @@ avs_error_t _anjay_dm_transaction_begin(anjay_unlocked_t *anjay) {
     return err;
 }
 
+bool _anjay_dm_transaction_in_progress(anjay_unlocked_t *anjay) {
+    return anjay->transaction_state.depth > 0;
+}
+
 int _anjay_dm_transaction_include_object(
         anjay_unlocked_t *anjay, const anjay_dm_installed_object_t *obj_ptr) {
     dm_log(TRACE, _("transaction_include_object ") DM_LOG_PREFIX "/%u",
@@ -1095,6 +1099,12 @@ int _anjay_dm_transaction_include_object(
 #endif // defined(ANJAY_WITH_LWM2M_GATEWAY) && defined(ANJAY_WITH_ATTR_STORAGE)
         int result = _anjay_dm_call_transaction_begin(anjay, obj_ptr);
         if (result) {
+            dm_log(ERROR,
+                   _("cannot begin transaction on ") DM_LOG_PREFIX
+                   "/%u" _(", code: ") "%d",
+                   DM_LOG_PREFIX_OBJ_ARG(obj_ptr)
+                           _anjay_dm_installed_object_oid(obj_ptr),
+                   result);
             // transaction_begin may have added new entries
             while (*it != new_entry) {
                 AVS_LIST_ADVANCE_PTR(&it);
@@ -1114,14 +1124,19 @@ static int commit_or_rollback_object(anjay_unlocked_t *anjay,
         if ((result = _anjay_dm_call_transaction_rollback(anjay, obj))) {
             dm_log(ERROR,
                    _("cannot rollback transaction on ") DM_LOG_PREFIX
-                   "/%u" _(", object may be left in undefined state"),
+                   "/%u" _(", object may be left in undefined state, "
+                           "code: ") "%d",
                    DM_LOG_PREFIX_OBJ_ARG(obj)
-                           _anjay_dm_installed_object_oid(obj));
+                           _anjay_dm_installed_object_oid(obj),
+                   result);
             return result;
         }
     } else if ((result = _anjay_dm_call_transaction_commit(anjay, obj))) {
-        dm_log(ERROR, _("cannot commit transaction on ") DM_LOG_PREFIX "/%u",
-               DM_LOG_PREFIX_OBJ_ARG(obj) _anjay_dm_installed_object_oid(obj));
+        dm_log(ERROR,
+               _("cannot commit transaction on ") DM_LOG_PREFIX
+               "/%u" _(", code: ") "%d",
+               DM_LOG_PREFIX_OBJ_ARG(obj) _anjay_dm_installed_object_oid(obj),
+               result);
         predicate = result;
     }
     return predicate;
@@ -1136,9 +1151,12 @@ int _anjay_dm_transaction_validate(anjay_unlocked_t *anjay) {
                        _anjay_dm_installed_object_oid(*obj));
         int result = _anjay_dm_call_transaction_validate(anjay, *obj);
         if (result) {
-            dm_log(ERROR, _("Validation failed for ") DM_LOG_PREFIX "/%u",
+            dm_log(ERROR,
+                   _("Validation failed for ") DM_LOG_PREFIX
+                   "/%u" _(", code: ") "%d",
                    DM_LOG_PREFIX_OBJ_ARG(*obj)
-                           _anjay_dm_installed_object_oid(*obj));
+                           _anjay_dm_installed_object_oid(*obj),
+                   result);
             return result;
         }
     }
@@ -1200,8 +1218,7 @@ int _anjay_dm_transaction_finish_without_validation(anjay_unlocked_t *anjay,
     if (!final_result) {
         _anjay_attr_storage_transaction_commit(&anjay->attr_storage);
     } else {
-        (void) _anjay_attr_storage_transaction_rollback(anjay,
-                                                        &anjay->attr_storage);
+        (void) _anjay_attr_storage_transaction_rollback(&anjay->attr_storage);
     }
 #    ifdef ANJAY_WITH_LWM2M_GATEWAY
     AVS_LIST_CLEAR(&affected_end_devs_attr_storages) {
@@ -1210,7 +1227,7 @@ int _anjay_dm_transaction_finish_without_validation(anjay_unlocked_t *anjay,
                     *affected_end_devs_attr_storages);
         } else {
             (void) _anjay_attr_storage_transaction_rollback(
-                    anjay, *affected_end_devs_attr_storages);
+                    *affected_end_devs_attr_storages);
         }
     }
 #    endif // ANJAY_WITH_LWM2M_GATEWAY
@@ -1222,7 +1239,25 @@ int _anjay_dm_transaction_finish(anjay_unlocked_t *anjay, int result) {
     if (!result && anjay->transaction_state.depth == 1) {
         result = _anjay_dm_transaction_validate(anjay);
     }
-    return _anjay_dm_transaction_finish_without_validation(anjay, result);
+#ifdef AVS_COMMONS_WITH_AVS_PERSISTENCE
+    // This is called each time _anjay_sync_access_control is called, it covers:
+    //  - Create Object Instance, Create Resource Instance
+    //  - Delete Objecty Instance, Delete Resource Insstance
+    //  - ACL synchronization after adding objects
+    //  - purge bootstrap (bootstrap account timeout)
+    //  - Write, Write-Composite
+    // The transaction can be nested. We shall persist the state only when
+    // finalizing the outermost, depth==1 one, otherwise a transaction inside
+    // this one could roll back changes.
+    if (!result && anjay->transaction_state.depth == 1
+            && avs_is_err(_anjay_persistence_store_state(anjay))) {
+        // Report a failed store to transaction_finish so it rolls back RAM.
+        anjay_log(WARNING, _("Configuration could not be persisted"));
+        result = -1;
+    }
+#endif // AVS_COMMONS_WITH_AVS_PERSISTENCE
+    result = _anjay_dm_transaction_finish_without_validation(anjay, result);
+    return result;
 }
 
 bool _anjay_dm_transaction_object_included(

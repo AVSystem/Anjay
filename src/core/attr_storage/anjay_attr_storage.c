@@ -26,6 +26,8 @@
 
 #    include "../anjay_core.h"
 
+#    include <anjay_modules/anjay_utils_core.h>
+
 #    define ANJAY_ATTR_STORAGE_INTERNALS
 
 #    include "anjay_attr_storage_private.h"
@@ -45,16 +47,13 @@ int _anjay_attr_storage_init(anjay_attr_storage_t *as, anjay_dm_t *dm) {
 
 void _anjay_attr_storage_cleanup(anjay_attr_storage_t *as) {
     assert(as);
+    avs_sched_del(&as->clear_nonexistent_entries_job);
     _anjay_attr_storage_clear(as);
     avs_stream_cleanup(&as->saved_state.persist_data);
 }
 
-bool anjay_attr_storage_is_modified(anjay_t *anjay_locked) {
-    bool result = false;
-    ANJAY_MUTEX_LOCK(anjay, anjay_locked);
-    result = anjay->attr_storage.modified_since_persist;
-    ANJAY_MUTEX_UNLOCK(anjay_locked);
-    return result;
+bool _anjay_attr_storage_is_modified(anjay_unlocked_t *anjay) {
+    return anjay->attr_storage.modified_since_persist;
 }
 
 void _anjay_attr_storage_clear(anjay_attr_storage_t *as) {
@@ -63,11 +62,25 @@ void _anjay_attr_storage_clear(anjay_attr_storage_t *as) {
     }
 }
 
-void anjay_attr_storage_purge(anjay_t *anjay_locked) {
+int anjay_attr_storage_purge(anjay_t *anjay_locked) {
+    int result = -1;
     ANJAY_MUTEX_LOCK(anjay, anjay_locked);
-    _anjay_attr_storage_clear(&anjay->attr_storage);
-    _anjay_attr_storage_mark_modified(&anjay->attr_storage);
+    if (_anjay_dm_transaction_in_progress(anjay)) {
+        as_log(ERROR, _("transaction is active"));
+    } else if (!anjay->attr_storage.objects) {
+        // No attributes are stored, so there is no state to persist.
+        result = 0;
+    } else {
+        _anjay_attr_storage_clear(&anjay->attr_storage);
+        _anjay_attr_storage_mark_modified(&anjay->attr_storage);
+#    ifdef AVS_COMMONS_WITH_AVS_PERSISTENCE
+        result = _anjay_persistence_schedule_store_state(anjay);
+#    else
+        result = 0;
+#    endif // AVS_COMMONS_WITH_AVS_PERSISTENCE
+    }
     ANJAY_MUTEX_UNLOCK(anjay_locked);
+    return result;
 }
 
 //// HELPERS ///////////////////////////////////////////////////////////////////
@@ -918,19 +931,23 @@ static void saved_state_reset(anjay_attr_storage_t *as) {
 }
 
 avs_error_t _anjay_attr_storage_transaction_begin(anjay_attr_storage_t *as) {
+    avs_persistence_context_t persist_ctx =
+            avs_persistence_store_context_create(as->saved_state.persist_data);
     as->saved_state.modified_since_persist = as->modified_since_persist;
-    return _anjay_attr_storage_persist_inner(as, as->saved_state.persist_data);
+    return _anjay_attr_storage_persist_inner(as, &persist_ctx);
 }
 
 void _anjay_attr_storage_transaction_commit(anjay_attr_storage_t *as) {
     saved_state_reset(as);
 }
 
-avs_error_t _anjay_attr_storage_transaction_rollback(anjay_unlocked_t *anjay,
-                                                     anjay_attr_storage_t *as) {
+avs_error_t _anjay_attr_storage_transaction_rollback(anjay_attr_storage_t *as) {
+    avs_persistence_context_t restore_ctx =
+            avs_persistence_restore_context_create(
+                    as->saved_state.persist_data);
     avs_error_t err;
-    if (avs_is_err((err = _anjay_attr_storage_restore_inner(
-                            anjay, as, as->saved_state.persist_data)))) {
+    if (avs_is_err(
+                (err = _anjay_attr_storage_restore_inner(as, &restore_ctx)))) {
         as->modified_since_persist = true;
     } else {
         as->modified_since_persist = as->saved_state.modified_since_persist;
@@ -992,14 +1009,26 @@ int anjay_attr_storage_set_object_attrs(anjay_t *anjay_locked,
                                         const anjay_dm_oi_attributes_t *attrs) {
     int result = -1;
     ANJAY_MUTEX_LOCK(anjay, anjay_locked);
-    const anjay_dm_installed_object_t *obj =
-            maybe_get_object_before_setting_attrs(anjay, ssid, oid, attrs);
-    if (obj) {
-        if (_anjay_dm_implements_any_object_default_attrs_handlers(obj)) {
-            as_log(DEBUG, ERR_HANDLERS_IMPLEMENTED_BY_BACKEND, "object",
-                   "object_read_default_attrs", "object_write_default_attrs");
-        } else if (!(result = write_object_attrs(anjay, ssid, obj, attrs))) {
-            (void) _anjay_notify_instances_changed_unlocked(anjay, oid);
+    if (_anjay_dm_transaction_in_progress(anjay)) {
+        as_log(ERROR, _("transaction is active"));
+    } else {
+        const anjay_dm_installed_object_t *obj =
+                maybe_get_object_before_setting_attrs(anjay, ssid, oid, attrs);
+        if (obj) {
+            if (_anjay_dm_implements_any_object_default_attrs_handlers(obj)) {
+                as_log(DEBUG, ERR_HANDLERS_IMPLEMENTED_BY_BACKEND, "object",
+                       "object_read_default_attrs",
+                       "object_write_default_attrs");
+            } else {
+                result = write_object_attrs(anjay, ssid, obj, attrs);
+                if (!result) {
+                    (void) _anjay_notify_instances_changed_unlocked(anjay, oid);
+
+#    ifdef AVS_COMMONS_WITH_AVS_PERSISTENCE
+                    result = _anjay_persistence_schedule_store_state(anjay);
+#    endif // AVS_COMMONS_WITH_AVS_PERSISTENCE
+                }
+            }
         }
     }
     ANJAY_MUTEX_UNLOCK(anjay_locked);
@@ -1014,19 +1043,29 @@ int anjay_attr_storage_set_instance_attrs(
         const anjay_dm_oi_attributes_t *attrs) {
     int result = -1;
     ANJAY_MUTEX_LOCK(anjay, anjay_locked);
-    const anjay_dm_installed_object_t *obj =
-            maybe_get_object_before_setting_attrs(anjay, ssid, oid, attrs);
-    if (obj) {
-        if (_anjay_dm_implements_any_instance_default_attrs_handlers(obj)) {
-            as_log(DEBUG, ERR_HANDLERS_IMPLEMENTED_BY_BACKEND, "instance",
-                   "instance_read_default_attrs",
-                   "instance_write_default_attrs");
-        } else if (_anjay_dm_verify_instance_present(anjay, obj, iid)) {
-            as_log(DEBUG, ERR_INSTANCE_PRESENCE_CHECK,
-                   DM_LOG_PREFIX_OBJ_ARG(obj) oid, iid);
-        } else if (!(result = write_instance_attrs(anjay, ssid, obj, iid,
-                                                   attrs))) {
-            (void) _anjay_notify_instances_changed_unlocked(anjay, oid);
+    if (_anjay_dm_transaction_in_progress(anjay)) {
+        as_log(ERROR, _("transaction is active"));
+    } else {
+        const anjay_dm_installed_object_t *obj =
+                maybe_get_object_before_setting_attrs(anjay, ssid, oid, attrs);
+        if (obj) {
+            if (_anjay_dm_implements_any_instance_default_attrs_handlers(obj)) {
+                as_log(DEBUG, ERR_HANDLERS_IMPLEMENTED_BY_BACKEND, "instance",
+                       "instance_read_default_attrs",
+                       "instance_write_default_attrs");
+            } else if (_anjay_dm_verify_instance_present(anjay, obj, iid)) {
+                as_log(DEBUG, ERR_INSTANCE_PRESENCE_CHECK,
+                       DM_LOG_PREFIX_OBJ_ARG(obj) oid, iid);
+            } else {
+                result = write_instance_attrs(anjay, ssid, obj, iid, attrs);
+                if (!result) {
+                    (void) _anjay_notify_instances_changed_unlocked(anjay, oid);
+
+#    ifdef AVS_COMMONS_WITH_AVS_PERSISTENCE
+                    result = _anjay_persistence_schedule_store_state(anjay);
+#    endif // AVS_COMMONS_WITH_AVS_PERSISTENCE
+                }
+            }
         }
     }
     ANJAY_MUTEX_UNLOCK(anjay_locked);
@@ -1042,22 +1081,33 @@ int anjay_attr_storage_set_resource_attrs(
         const anjay_dm_r_attributes_t *attrs) {
     int result = -1;
     ANJAY_MUTEX_LOCK(anjay, anjay_locked);
-    const anjay_dm_installed_object_t *obj =
-            maybe_get_object_before_setting_attrs(anjay, ssid, oid, attrs);
-    if (obj) {
-        if (_anjay_dm_implements_any_resource_attrs_handlers(obj)) {
-            as_log(DEBUG, ERR_HANDLERS_IMPLEMENTED_BY_BACKEND, "resource",
-                   "resource_read_attrs", "resource_write_attrs");
-        } else if (_anjay_dm_verify_instance_present(anjay, obj, iid)) {
-            as_log(DEBUG, ERR_INSTANCE_PRESENCE_CHECK,
-                   DM_LOG_PREFIX_OBJ_ARG(obj) oid, iid);
-        } else if (_anjay_dm_verify_resource_present(anjay, obj, iid, rid,
-                                                     NULL)) {
-            as_log(DEBUG, ERR_RESOURCE_PRESENCE_CHECK,
-                   DM_LOG_PREFIX_OBJ_ARG(obj) oid, iid, rid);
-        } else if (!(result = write_resource_attrs(anjay, ssid, obj, iid, rid,
-                                                   attrs))) {
-            (void) _anjay_notify_instances_changed_unlocked(anjay, oid);
+    if (_anjay_dm_transaction_in_progress(anjay)) {
+        as_log(ERROR, _("transaction is active"));
+    } else {
+        const anjay_dm_installed_object_t *obj =
+                maybe_get_object_before_setting_attrs(anjay, ssid, oid, attrs);
+        if (obj) {
+            if (_anjay_dm_implements_any_resource_attrs_handlers(obj)) {
+                as_log(DEBUG, ERR_HANDLERS_IMPLEMENTED_BY_BACKEND, "resource",
+                       "resource_read_attrs", "resource_write_attrs");
+            } else if (_anjay_dm_verify_instance_present(anjay, obj, iid)) {
+                as_log(DEBUG, ERR_INSTANCE_PRESENCE_CHECK,
+                       DM_LOG_PREFIX_OBJ_ARG(obj) oid, iid);
+            } else if (_anjay_dm_verify_resource_present(anjay, obj, iid, rid,
+                                                         NULL)) {
+                as_log(DEBUG, ERR_RESOURCE_PRESENCE_CHECK,
+                       DM_LOG_PREFIX_OBJ_ARG(obj) oid, iid, rid);
+            } else {
+                result =
+                        write_resource_attrs(anjay, ssid, obj, iid, rid, attrs);
+                if (!result) {
+                    (void) _anjay_notify_instances_changed_unlocked(anjay, oid);
+
+#    ifdef AVS_COMMONS_WITH_AVS_PERSISTENCE
+                    result = _anjay_persistence_schedule_store_state(anjay);
+#    endif // AVS_COMMONS_WITH_AVS_PERSISTENCE
+                }
+            }
         }
     }
     ANJAY_MUTEX_UNLOCK(anjay_locked);
@@ -1075,29 +1125,41 @@ int anjay_attr_storage_set_resource_instance_attrs(
         const anjay_dm_r_attributes_t *attrs) {
     int result = -1;
     ANJAY_MUTEX_LOCK(anjay, anjay_locked);
-    anjay_dm_resource_kind_t kind;
-    const anjay_dm_installed_object_t *obj =
-            maybe_get_object_before_setting_attrs(anjay, ssid, oid, attrs);
-    if (obj) {
-        if (_anjay_dm_implements_any_resource_instance_attrs_handlers(obj)) {
-            as_log(DEBUG, ERR_HANDLERS_IMPLEMENTED_BY_BACKEND,
-                   "resource instance", "resource_instance_read_attrs",
-                   "resource_instance_write_attrs");
-        } else if (_anjay_dm_verify_instance_present(anjay, obj, iid)) {
-            as_log(DEBUG, ERR_INSTANCE_PRESENCE_CHECK,
-                   DM_LOG_PREFIX_OBJ_ARG(obj) oid, iid);
-        } else if (_anjay_dm_verify_resource_present(anjay, obj, iid, rid,
-                                                     &kind)
-                   || !_anjay_dm_res_kind_multiple(kind)) {
-            as_log(DEBUG, ERR_RESOURCE_PRESENCE_CHECK,
-                   DM_LOG_PREFIX_OBJ_ARG(obj) oid, iid, rid);
-        } else if (_anjay_dm_verify_resource_instance_present(anjay, obj, iid,
-                                                              rid, riid)) {
-            as_log(DEBUG, ERR_RESOURCE_INSTANCE_PRESENCE_CHECK,
-                   DM_LOG_PREFIX_OBJ_ARG(obj) oid, iid, rid, riid);
-        } else if (!(result = write_resource_instance_attrs(
-                             anjay, ssid, obj, iid, rid, riid, attrs))) {
-            (void) _anjay_notify_instances_changed_unlocked(anjay, oid);
+    if (_anjay_dm_transaction_in_progress(anjay)) {
+        as_log(ERROR, _("transaction is active"));
+    } else {
+        anjay_dm_resource_kind_t kind;
+        const anjay_dm_installed_object_t *obj =
+                maybe_get_object_before_setting_attrs(anjay, ssid, oid, attrs);
+        if (obj) {
+            if (_anjay_dm_implements_any_resource_instance_attrs_handlers(
+                        obj)) {
+                as_log(DEBUG, ERR_HANDLERS_IMPLEMENTED_BY_BACKEND,
+                       "resource instance", "resource_instance_read_attrs",
+                       "resource_instance_write_attrs");
+            } else if (_anjay_dm_verify_instance_present(anjay, obj, iid)) {
+                as_log(DEBUG, ERR_INSTANCE_PRESENCE_CHECK,
+                       DM_LOG_PREFIX_OBJ_ARG(obj) oid, iid);
+            } else if (_anjay_dm_verify_resource_present(anjay, obj, iid, rid,
+                                                         &kind)
+                       || !_anjay_dm_res_kind_multiple(kind)) {
+                as_log(DEBUG, ERR_RESOURCE_PRESENCE_CHECK,
+                       DM_LOG_PREFIX_OBJ_ARG(obj) oid, iid, rid);
+            } else if (_anjay_dm_verify_resource_instance_present(
+                               anjay, obj, iid, rid, riid)) {
+                as_log(DEBUG, ERR_RESOURCE_INSTANCE_PRESENCE_CHECK,
+                       DM_LOG_PREFIX_OBJ_ARG(obj) oid, iid, rid, riid);
+            } else {
+                result = write_resource_instance_attrs(anjay, ssid, obj, iid,
+                                                       rid, riid, attrs);
+                if (!result) {
+                    (void) _anjay_notify_instances_changed_unlocked(anjay, oid);
+
+#        ifdef AVS_COMMONS_WITH_AVS_PERSISTENCE
+                    result = _anjay_persistence_schedule_store_state(anjay);
+#        endif // AVS_COMMONS_WITH_AVS_PERSISTENCE
+                }
+            }
         }
     }
     ANJAY_MUTEX_UNLOCK(anjay_locked);

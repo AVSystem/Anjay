@@ -426,6 +426,33 @@ avs_sched_t *_anjay_get_scheduler_unlocked(anjay_unlocked_t *anjay);
 
 void _anjay_log_oom(void);
 
+// defined(ANJAY_WITH_EST_ENGINE_SUPPORT)
+
+#ifdef AVS_COMMONS_WITH_AVS_PERSISTENCE
+/**
+ * The following Anjay modules are persisted with this function:
+ *  - Security Object
+ *  - Server Object
+ *  - OSCORE
+ *  - Access Control Object
+ *  - Attributes Storage
+ *  - EST
+ * It is called internally in the following sitations:
+ *  - after a successful Bootstrap
+ *  - from a scheduled job after public API calls change the modules above
+ *  - after a Write Attributes
+ *  - when Access Control is synchronized
+ *     - after Create and Delete that may affect Object Instances set
+ *     - after Write and Write Composite that may affect Resource Instances set
+ *     - after unregistering Objects in Anjay
+ *     - when adding or removing instances of Anjay modules (IPSO, SwMgmt, ...)
+ *     - after calling anjay_notify_instances_changed()
+ */
+avs_error_t _anjay_persistence_store_state(anjay_unlocked_t *anjay);
+
+int _anjay_persistence_schedule_store_state(anjay_unlocked_t *anjay);
+#endif // AVS_COMMONS_WITH_AVS_PERSISTENCE
+
 VISIBILITY_PRIVATE_HEADER_END
 
 #endif /* ANJAY_INCLUDE_ANJAY_MODULES_UTILS_CORE_H */

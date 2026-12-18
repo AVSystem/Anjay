@@ -18,11 +18,14 @@
 #    include <anjay/server.h>
 
 #    include <anjay_modules/anjay_bootstrap.h>
+#    include <anjay_modules/anjay_dm_utils.h>
 #    include <anjay_modules/anjay_servers.h>
 
 #    include "anjay_mod_server.h"
 #    include "anjay_server_transaction.h"
 #    include "anjay_server_utils.h"
+
+#    include <anjay_modules/anjay_utils_core.h>
 
 VISIBILITY_SOURCE_BEGIN
 
@@ -481,7 +484,13 @@ static int serv_write(anjay_unlocked_t *anjay,
     assert(inst);
     int retval;
 
-    _anjay_serv_mark_modified(repr);
+#    ifdef ANJAY_WITH_LWM2M11
+    /* Mark the Server Object as modified on every successful write unless
+     * the TLS/DTLS Alert Code resource already contains the same value.
+     * This avoids saving the Server state each time the same error recurs.
+     */
+    bool res_modified = true;
+#    endif // ANJAY_WITH_LWM2M11
 
     switch ((server_rid_t) rid) {
     case SERV_RES_SSID:
@@ -514,7 +523,11 @@ static int serv_write(anjay_unlocked_t *anjay,
     case SERV_RES_TLS_DTLS_ALERT_CODE: {
         uint32_t last_alert;
         if (!(retval = _anjay_get_u32_unlocked(ctx, &last_alert))) {
-            inst->last_alert = (uint8_t) last_alert;
+            if (inst->last_alert != (uint8_t) last_alert) {
+                inst->last_alert = (uint8_t) last_alert;
+            } else {
+                res_modified = false;
+            }
         }
         break;
     }
@@ -579,6 +592,17 @@ static int serv_write(anjay_unlocked_t *anjay,
     }
 
     if (!retval) {
+#    ifdef ANJAY_WITH_LWM2M11
+        if (res_modified || !inst->present_resources[rid]) {
+            /**
+             * Mark as modified if the resource value may have changed or the
+             * resource became present.
+             */
+            _anjay_serv_mark_modified(repr);
+        }
+#    else  // ANJAY_WITH_LWM2M11
+        _anjay_serv_mark_modified(repr);
+#    endif // ANJAY_WITH_LWM2M11
         inst->present_resources[rid] = true;
     }
 
@@ -685,9 +709,10 @@ int anjay_server_object_add_instance(anjay_t *anjay_locked,
     const anjay_dm_installed_object_t *obj_ptr =
             _anjay_dm_find_object_by_oid(_anjay_get_dm(anjay), SERVER.oid);
     server_repr_t *repr = obj_ptr ? _anjay_serv_get(*obj_ptr) : NULL;
-    if (!repr) {
+    if (_anjay_dm_transaction_in_progress(anjay)) {
+        server_log(ERROR, _("transaction is active"));
+    } else if (!repr) {
         server_log(ERROR, _("Server object is not registered"));
-        retval = -1;
     } else {
         const bool modified_since_persist = repr->modified_since_persist;
         if (!(retval = add_instance(repr, instance, inout_iid))
@@ -703,6 +728,9 @@ int anjay_server_object_add_instance(anjay_t *anjay_locked,
             if (_anjay_notify_instances_changed_unlocked(anjay, SERVER.oid)) {
                 server_log(WARNING, _("Could not schedule socket reload"));
             }
+#    ifdef AVS_COMMONS_WITH_AVS_PERSISTENCE
+            retval = _anjay_persistence_schedule_store_state(anjay);
+#    endif // AVS_COMMONS_WITH_AVS_PERSISTENCE
         }
     }
     ANJAY_MUTEX_UNLOCK(anjay_locked);
@@ -722,22 +750,32 @@ static void server_delete(void *repr) {
     // NOTE: repr itself will be freed when cleaning the objects list
 }
 
-void anjay_server_object_purge(anjay_t *anjay_locked) {
+int anjay_server_object_purge(anjay_t *anjay_locked) {
     assert(anjay_locked);
+    int result = -1;
     ANJAY_MUTEX_LOCK(anjay, anjay_locked);
     const anjay_dm_installed_object_t *server_obj =
             _anjay_dm_find_object_by_oid(_anjay_get_dm(anjay), SERVER.oid);
     server_repr_t *repr = server_obj ? _anjay_serv_get(*server_obj) : NULL;
 
-    if (!repr) {
-        server_log(ERROR, _("Server object is not registered"));
+    if (_anjay_dm_transaction_in_progress(anjay)) {
+        server_log(ERROR, _("transaction is active"));
+    } else if (!repr || !repr->instances) {
+        // A missing or empty object needs no persistence job.
+        result = 0;
     } else {
         server_purge(repr);
         if (_anjay_notify_instances_changed_unlocked(anjay, SERVER.oid)) {
             server_log(WARNING, _("Could not schedule socket reload"));
         }
+#    ifdef AVS_COMMONS_WITH_AVS_PERSISTENCE
+        result = _anjay_persistence_schedule_store_state(anjay);
+#    else
+        result = 0;
+#    endif // AVS_COMMONS_WITH_AVS_PERSISTENCE
     }
     ANJAY_MUTEX_UNLOCK(anjay_locked);
+    return result;
 }
 
 AVS_LIST(const anjay_ssid_t) anjay_server_get_ssids(anjay_t *anjay_locked) {
@@ -769,23 +807,16 @@ AVS_LIST(const anjay_ssid_t) anjay_server_get_ssids(anjay_t *anjay_locked) {
     return &source->ssid;
 }
 
-bool anjay_server_object_is_modified(anjay_t *anjay_locked) {
-    assert(anjay_locked);
+bool _anjay_server_object_is_modified(anjay_unlocked_t *anjay) {
     bool result = false;
-    ANJAY_MUTEX_LOCK(anjay, anjay_locked);
     const anjay_dm_installed_object_t *server_obj =
             _anjay_dm_find_object_by_oid(_anjay_get_dm(anjay), SERVER.oid);
     if (!server_obj) {
         server_log(ERROR, _("Server object is not registered"));
     } else {
         server_repr_t *repr = _anjay_serv_get(*server_obj);
-        if (repr->in_transaction) {
-            result = repr->saved_modified_since_persist;
-        } else {
-            result = repr->modified_since_persist;
-        }
+        result = repr->modified_since_persist;
     }
-    ANJAY_MUTEX_UNLOCK(anjay_locked);
     return result;
 }
 
@@ -823,7 +854,10 @@ int anjay_server_object_set_lifetime(anjay_t *anjay_locked,
                                      anjay_iid_t iid,
                                      int32_t lifetime) {
     if (lifetime <= 0) {
-        server_log(ERROR, _("lifetime MUST BE strictly positive"));
+        server_log(ERROR,
+                   _("lifetime must be positive, IID: ") "%" PRIu16 _(
+                           ", value: ") "%" PRId32,
+                   iid, lifetime);
         return -1;
     }
     assert(anjay_locked);
@@ -832,34 +866,37 @@ int anjay_server_object_set_lifetime(anjay_t *anjay_locked,
     const anjay_dm_installed_object_t *server_obj =
             _anjay_dm_find_object_by_oid(_anjay_get_dm(anjay), SERVER.oid);
     server_repr_t *repr = server_obj ? _anjay_serv_get(*server_obj) : NULL;
-    if (!repr) {
+    if (_anjay_dm_transaction_in_progress(anjay)) {
+        server_log(ERROR, _("transaction is active"));
+    } else if (!repr) {
         server_log(WARNING, _("Server object is not registered"));
-        result = -1;
     } else {
-        if (repr->saved_instances) {
-            server_log(ERROR, _("cannot set Lifetime while some transaction is "
-                                "started on the Server Object"));
-        } else {
-            AVS_LIST(server_instance_t) it;
-            AVS_LIST_FOREACH(it, repr->instances) {
-                if (it->iid >= iid) {
-                    break;
-                }
+        AVS_LIST(server_instance_t) it;
+        AVS_LIST_FOREACH(it, repr->instances) {
+            if (it->iid >= iid) {
+                break;
             }
-
-            if (!it || it->iid != iid) {
-                server_log(ERROR, _("instance ") "%" PRIu16 _(" not found"),
-                           iid);
-            } else if (it->lifetime != lifetime) {
-                if (_anjay_notify_changed_unlocked(
-                            anjay, ANJAY_DM_OID_SERVER, it->iid,
-                            ANJAY_DM_RID_SERVER_LIFETIME)) {
-                    server_log(WARNING, _("could not notify lifetime change"));
-                }
-                repr->modified_since_persist = true;
-                it->lifetime = lifetime;
-                result = 0;
+        }
+        if (!it || it->iid != iid) {
+            server_log(ERROR, _("instance ") "%" PRIu16 _(" not found"), iid);
+        } else if (it->lifetime != lifetime) {
+            int notify_result = _anjay_notify_changed_unlocked(
+                    anjay, ANJAY_DM_OID_SERVER, it->iid,
+                    ANJAY_DM_RID_SERVER_LIFETIME);
+            if (notify_result) {
+                server_log(WARNING,
+                           _("could not notify lifetime change") _(
+                                   ", SSID: ") "%" PRIu16
+                                   _(", IID: ") "%" PRIu16 _(", code: ") "%d",
+                           it->ssid, it->iid, notify_result);
             }
+            it->lifetime = lifetime;
+            repr->modified_since_persist = true;
+#    ifdef AVS_COMMONS_WITH_AVS_PERSISTENCE
+            result = _anjay_persistence_schedule_store_state(anjay);
+#    else
+            result = 0;
+#    endif // AVS_COMMONS_WITH_AVS_PERSISTENCE
         }
     }
     ANJAY_MUTEX_UNLOCK(anjay_locked);

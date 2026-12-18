@@ -125,6 +125,40 @@ AVS_UNIT_TEST(udp_streaming_observe, start) {
     expect_observe_cancel(&env, MAKE_TOKEN("Obserw"));
 }
 
+AVS_UNIT_TEST(udp_streaming_observe, initial_response_error) {
+    test_env_t env __attribute__((cleanup(test_teardown_late_expects_check))) =
+            test_setup_default();
+
+    const test_msg_t *request =
+            COAP_MSG(CON, GET, ID(0), TOKEN(MAKE_TOKEN("Obserw")), OBSERVE(0),
+                     NO_PAYLOAD);
+    // The handler supplies Observe explicitly. CoAP must remove it.
+    const test_msg_t *response_with_observe =
+            COAP_MSG(ACK, NOT_ACCEPTABLE, ID(0), TOKEN(MAKE_TOKEN("Obserw")),
+                     OBSERVE(0), NO_PAYLOAD);
+    const test_msg_t *response =
+            COAP_MSG(ACK, NOT_ACCEPTABLE, ID(0), TOKEN(MAKE_TOKEN("Obserw")),
+                     NO_PAYLOAD);
+
+    streaming_handle_request_args_t args = {
+        .env = &env,
+        .expected_request_header = request->request_header,
+        .response_header = response_with_observe->response_header
+    };
+
+    avs_unit_mocksock_enable_recv_timeout_getsetopt(
+            env.mocksock, avs_time_duration_from_scalar(1, AVS_TIME_S));
+
+    expect_recv(&env, request);
+    expect_send(&env, response);
+    expect_has_buffered_data_check(&env, false);
+
+    ASSERT_OK(avs_coap_streaming_handle_incoming_packet(
+            env.coap_ctx, streaming_handle_request, &args));
+
+    expect_observe_cancel(&env, request->msg.token);
+}
+
 AVS_UNIT_TEST(udp_streaming_observe, notify) {
 #    define NOTIFY_PAYLOAD "Notifaj"
     test_env_t env __attribute__((cleanup(test_teardown_late_expects_check))) =

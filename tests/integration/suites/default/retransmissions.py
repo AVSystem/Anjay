@@ -93,10 +93,31 @@ class DtlsHsFailOnIcmpTest(test_suite.PcapEnabledTest,
         self.assertEqual(1, self.count_icmp_unreachable_packets())
 
 
+# This is the variant of DtlsHsFailOnIcmpTest that enables
+# the event loop with error handling.
+class DtlsHsFailOnIcmpWithErrorHandlingTest(DtlsHsFailOnIcmpTest):
+    def setup_demo_with_servers(self, **kwargs):
+        kwargs['extra_cmdline_args'].append('--event-loop-with-error-handling')
+        super().setup_demo_with_servers(**kwargs)
+
+    def runTest(self):
+        # Stop at the first ICMP instead of reading the entire capture while
+        # automatic retries may still be appending packets to it.
+        self._wait_until_condition(
+            timeout_s=10, step_s=0.1,
+            condition=lambda pkts: any(self.is_icmp_unreachable(pkt)
+                                       for pkt in pkts))
+
+        # Restore the server and let event-loop error handling reconnect it.
+        self._server_close_stack.close()
+        self.assertDemoRegisters(self.serv, timeout_s=10)
+        self.assertFalse(self.get_all_connections_failed())
+
+
 class DtlsHsRetryOnTimeoutTest(RetransmissionTest.TestMixin,
                                test_suite.Lwm2mDtlsSingleServerTest):
-    def setUp(self):
-        super().setUp(auto_register=False)
+    def setUp(self, **kwargs):
+        super().setUp(auto_register=False, **kwargs)
 
     def tearDown(self):
         super().teardown_demo_with_servers(auto_deregister=False)
@@ -109,6 +130,74 @@ class DtlsHsRetryOnTimeoutTest(RetransmissionTest.TestMixin,
         self.wait_for_retransmission_response_timeout()
         # Ensure that the control is given back to the user.
         self.assertTrue(self.get_all_connections_failed())
+
+
+# This is the variant of DtlsHsRetryOnTimeoutTest that enables
+# the event loop with error handling.
+class DtlsHsRetryOnTimeoutWithErrorHandlingTest(
+        RetransmissionTest.TestMixin, test_suite.Lwm2mDtlsSingleServerTest):
+    def setUp(self, **kwargs):
+        super().setUp(auto_register=False,
+                      extra_cmdline_args=['--event-loop-with-error-handling'],
+                      **kwargs)
+
+    def tearDown(self):
+        self.teardown_demo_with_servers()
+
+    def runTest(self):
+        all_active_servers = self.servers + ([self.bootstrap_server]
+                                 if self.bootstrap_server is not None else [])
+        # Let every connection attempt fail, including Bootstrap if configured.
+        for server in all_active_servers:
+            for i in range(self.MAX_RETRANSMIT + 1):
+                self.assertPktIsDtlsClientHello(
+                    server._raw_udp_socket.recv(4096), seq_number=i)
+
+        # Accept automatically restarted connections. Complete all handshakes
+        # first, as connecting to another server can block the scheduler.
+        for server in self.servers:
+            server.listen()
+        for server in self.servers:
+            self.assertDemoRegisters(server)
+
+
+class DtlsHsRetryOnTimeoutWithErrorHandlingAndBootstrapTest(
+        DtlsHsRetryOnTimeoutWithErrorHandlingTest):
+    def setUp(self):
+        super().setUp(bootstrap_server=True,
+                      legacy_server_initiated_bootstrap_allowed=False)
+
+
+class DtlsHsRetryOnTimeoutWithErrorHandlingTwoServersTest(
+        DtlsHsRetryOnTimeoutWithErrorHandlingTest):
+    def setUp(self):
+        super().setUp(servers=2)
+
+
+class DtlsHsRetryOnTimeoutWithErrorHandlingAndRegistrationFailureTest(
+        DtlsHsRetryOnTimeoutWithErrorHandlingTest):
+    def setup_demo_with_servers(self, **kwargs):
+        # Count handshake failures as registration failures. Allow the initial
+        # attempt and one retry, with no additional registration sequences.
+        kwargs['extra_cmdline_args'] += [
+            '--connection-error-is-registration-failure',
+            '--retry-count', '2',
+            '--retry-timer', '1',
+        ]
+        super().setup_demo_with_servers(**kwargs)
+
+    def runTest(self):
+        # Ignore both the initial handshake and the registration retry,
+        # including all retransmissions within each handshake attempt.
+        for _ in range(2):
+            for i in range(self.MAX_RETRANSMIT + 1):
+                self.assertPktIsDtlsClientHello(
+                    self.serv._raw_udp_socket.recv(4096), seq_number=i)
+
+        # Registration retries are exhausted. Only event-loop error handling
+        # can start the third handshake and allow registration to succeed.
+        self.serv.listen()
+        self.assertDemoRegisters()
 
 
 class DtlsRegisterTimeoutFallbacksToHsTest(RetransmissionTest.TestMixin,
@@ -172,6 +261,27 @@ class RegisterTimeout:
 class DtlsRegisterFirstTimeoutFailsTest(RegisterTimeout.TestMixin,
                                         test_suite.Lwm2mDtlsSingleServerTest):
     pass
+
+
+# Test is similar to DtlsRegisterFirstTimeoutFailsTest,
+# but with event-loop error handling enabled.
+class DtlsRegisterFirstTimeoutWithErrorHandlingTest(
+        DtlsRegisterFirstTimeoutFailsTest):
+    def setup_demo_with_servers(self, **kwargs):
+        kwargs['extra_cmdline_args'].append('--event-loop-with-error-handling')
+        super().setup_demo_with_servers(**kwargs)
+
+    def tearDown(self):
+        self.teardown_demo_with_servers()
+
+    def runTest(self):
+        # Complete DTLS, but leave Register and its retransmissions unanswered.
+        for _ in range(self.MAX_RETRANSMIT + 1):
+            self.assertDemoRegisters(respond=False)
+
+        # Drop the old session before the timeout and accept the next attempt.
+        self.serv.reset()
+        self.assertDemoRegisters()
 
 
 class RegisterTimeoutFails(RegisterTimeout.TestMixin,
@@ -304,7 +414,7 @@ class DtlsUpdateTimeoutFallbacksToRegisterTest(RetransmissionTest.TestMixin,
     def tearDown(self):
         super().teardown_demo_with_servers(auto_deregister=False)
 
-    def runTest(self):
+    def fail_update_registration_and_handshake(self):
         new_lifetime = int(2 * self.max_transmit_wait())
         # Change lifetime to 2*MAX_TRANSMIT_WAIT
         self.write_resource(self.serv, oid=OID.Server, iid=1,
@@ -328,12 +438,35 @@ class DtlsUpdateTimeoutFallbacksToRegisterTest(RetransmissionTest.TestMixin,
         for i in range(self.MAX_RETRANSMIT + 1):
             self.assertPktIsDtlsClientHello(
                 self.serv._raw_udp_socket.recv(4096))
+        return new_lifetime
+
+    def runTest(self):
+        self.fail_update_registration_and_handshake()
         self.wait_for_retransmission_response_timeout()
 
         with self.assertRaises(socket.timeout, msg="unexpected packets from the client"):
             self.serv._raw_udp_socket.recv(4096)
 
         self.assertEqual(0, self.get_socket_count())
+
+
+class DtlsUpdateTimeoutFallbacksToRegisterWithErrorHandlingTest(
+        DtlsUpdateTimeoutFallbacksToRegisterTest):
+    def setup_demo_with_servers(self, **kwargs):
+        kwargs['extra_cmdline_args'].append('--event-loop-with-error-handling')
+        super().setup_demo_with_servers(**kwargs)
+
+    def tearDown(self):
+        self.teardown_demo_with_servers()
+
+    def runTest(self):
+        new_lifetime = self.fail_update_registration_and_handshake()
+        # Discard the old DTLS session and accept the connection automatically
+        # restarted after the unanswered handshake exhausts its retransmissions.
+        self.serv.reset()
+        self.assertDemoRegisters(lifetime=new_lifetime,
+                                 timeout_s=self.max_transmit_wait())
+        self.assertFalse(self.get_all_connections_failed())
 
 
 class UpdateTimeoutFallbacksToRegisterTest(RetransmissionTest.TestMixin,

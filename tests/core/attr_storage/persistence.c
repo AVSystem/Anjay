@@ -20,6 +20,16 @@
 #include "src/core/attr_storage/anjay_attr_storage_private.h"
 #include "tests/utils/dm.h"
 
+static avs_error_t persist_attrs(anjay_t *anjay_locked, avs_stream_t *stream) {
+    avs_persistence_context_t ctx =
+            avs_persistence_store_context_create(stream);
+    avs_error_t err;
+    ANJAY_MUTEX_LOCK(anjay, anjay_locked);
+    err = _anjay_attr_storage_persist(anjay, &ctx);
+    ANJAY_MUTEX_UNLOCK(anjay_locked);
+    return err;
+}
+
 #define PERSIST_TEST_INIT(Size)                                        \
     char buf[Size];                                                    \
     avs_stream_outbuf_t outbuf = AVS_STREAM_OUTBUF_STATIC_INITIALIZER; \
@@ -46,8 +56,7 @@
 
 AVS_UNIT_TEST(attr_storage_persistence, persist_empty) {
     PERSIST_TEST_INIT(256);
-    AVS_UNIT_ASSERT_SUCCESS(
-            anjay_attr_storage_persist(anjay, (avs_stream_t *) &outbuf));
+    AVS_UNIT_ASSERT_SUCCESS(persist_attrs(anjay, (avs_stream_t *) &outbuf));
     PERSIST_TEST_CHECK(MAGIC_HEADER_V5 "\x00\x00\x00\x00");
 }
 
@@ -356,8 +365,7 @@ AVS_UNIT_TEST(attr_storage_persistence, persist_full) {
     INSTALL_FAKE_OBJECT(42);
     INSTALL_FAKE_OBJECT(517);
     persist_test_fill(anjay);
-    AVS_UNIT_ASSERT_SUCCESS(
-            anjay_attr_storage_persist(anjay, (avs_stream_t *) &outbuf));
+    AVS_UNIT_ASSERT_SUCCESS(persist_attrs(anjay, (avs_stream_t *) &outbuf));
     PERSIST_TEST_CHECK(PERSIST_TEST_DATA);
 }
 
@@ -367,8 +375,7 @@ AVS_UNIT_TEST(attr_storage_persistence, persist_not_enough_space) {
     INSTALL_FAKE_OBJECT(42);
     INSTALL_FAKE_OBJECT(517);
     persist_test_fill(anjay);
-    AVS_UNIT_ASSERT_FAILED(
-            anjay_attr_storage_persist(anjay, (avs_stream_t *) &outbuf));
+    AVS_UNIT_ASSERT_FAILED(persist_attrs(anjay, (avs_stream_t *) &outbuf));
     PERSISTENCE_TEST_FINISH;
 }
 #endif // ANJAY_WITH_CON_ATTR
@@ -382,51 +389,34 @@ AVS_UNIT_TEST(attr_storage_persistence, persist_not_enough_space) {
 AVS_UNIT_TEST(attr_storage_persistence, restore_empty) {
     RESTORE_TEST_INIT("");
     AVS_UNIT_ASSERT_FAILED(
-            anjay_attr_storage_restore(anjay, (avs_stream_t *) &inbuf));
+            anjay_attr_storage_restore_legacy(anjay, (avs_stream_t *) &inbuf));
     PERSISTENCE_TEST_FINISH;
 }
 
 AVS_UNIT_TEST(attr_storage_persistence, restore_no_objects) {
     RESTORE_TEST_INIT(PERSIST_TEST_DATA);
     AVS_UNIT_ASSERT_SUCCESS(
-            anjay_attr_storage_restore(anjay, (avs_stream_t *) &inbuf));
+            anjay_attr_storage_restore_legacy(anjay, (avs_stream_t *) &inbuf));
+    ANJAY_MUTEX_LOCK(anjay_unlocked, anjay);
+    AVS_UNIT_ASSERT_EQUAL(AVS_LIST_SIZE(anjay_unlocked->attr_storage.objects),
+                          3);
+    AVS_UNIT_ASSERT_NOT_NULL(
+            anjay_unlocked->attr_storage.clear_nonexistent_entries_job);
+    AVS_UNIT_ASSERT_FALSE(anjay_unlocked->attr_storage.modified_since_persist);
+    ANJAY_MUTEX_UNLOCK(anjay);
+    anjay_sched_run(anjay);
     ANJAY_MUTEX_LOCK(anjay_unlocked, anjay);
     AVS_UNIT_ASSERT_NULL(anjay_unlocked->attr_storage.objects);
+    AVS_UNIT_ASSERT_NULL(
+            anjay_unlocked->attr_storage.clear_nonexistent_entries_job);
+    AVS_UNIT_ASSERT_TRUE(anjay_unlocked->attr_storage.modified_since_persist);
     ANJAY_MUTEX_UNLOCK(anjay);
     PERSISTENCE_TEST_FINISH;
 }
 
-AVS_UNIT_TEST(attr_storage_persistence, restore_one_object) {
-    RESTORE_TEST_INIT(PERSIST_TEST_DATA);
-    INSTALL_FAKE_OBJECT(42);
-
-    _anjay_mock_dm_expect_list_instances(
-            anjay, &OBJ42, 0, (const anjay_iid_t[]) { 1, ANJAY_ID_INVALID });
-    const anjay_mock_dm_res_entry_t resources[] = { { 3, ANJAY_DM_RES_RW,
-                                                      ANJAY_DM_RES_PRESENT },
-                                                    ANJAY_MOCK_DM_RES_END };
-    /**
-     * First call to list_resources from
-     * _anjay_attr_storage_remove_absent_resources()
-     */
-    _anjay_mock_dm_expect_list_resources(anjay, &OBJ42, 1, 0, resources);
-#ifdef ANJAY_WITH_LWM2M11
-    /**
-     * Second call to list_resources from
-     * _anjay_attr_storage_remove_absent_resource_instances() because it needs
-     * to determine if resource is multiple before calling
-     * _anjay_dm_foreach_resource_instance()
-     */
-    _anjay_mock_dm_expect_list_resources(anjay, &OBJ42, 1, 0, resources);
-#endif // ANJAY_WITH_LWM2M11
-    AVS_UNIT_ASSERT_SUCCESS(
-            anjay_attr_storage_restore(anjay, (avs_stream_t *) &inbuf));
-
-    ANJAY_MUTEX_LOCK(anjay_unlocked, anjay);
-    AVS_UNIT_ASSERT_EQUAL(AVS_LIST_SIZE(anjay_unlocked->attr_storage.objects),
-                          1);
+static void assert_restored_object_attrs(as_object_entry_t *objects) {
     assert_object_equal(
-            anjay_unlocked->attr_storage.objects,
+            objects,
             test_object_entry(
                     42, NULL,
                     test_instance_entry(
@@ -477,6 +467,82 @@ AVS_UNIT_TEST(attr_storage_persistence, restore_one_object) {
                                     NULL),
                             NULL),
                     NULL));
+}
+
+AVS_UNIT_TEST(attr_storage_persistence, restore_one_object_after_install) {
+    RESTORE_TEST_INIT(PERSIST_TEST_DATA);
+    INSTALL_FAKE_OBJECT(42);
+
+    /* Object registration notification job. */
+    _anjay_mock_dm_expect_list_instances(
+            anjay, &OBJ42, 0, (const anjay_iid_t[]) { 1, ANJAY_ID_INVALID });
+
+    /* Restored attribute removal job. */
+    _anjay_mock_dm_expect_list_instances(
+            anjay, &OBJ42, 0, (const anjay_iid_t[]) { 1, ANJAY_ID_INVALID });
+    const anjay_mock_dm_res_entry_t resources[] = { { 3, ANJAY_DM_RES_RW,
+                                                      ANJAY_DM_RES_PRESENT },
+                                                    ANJAY_MOCK_DM_RES_END };
+    /**
+     * First call to list_resources from
+     * _anjay_attr_storage_remove_absent_resources()
+     */
+    _anjay_mock_dm_expect_list_resources(anjay, &OBJ42, 1, 0, resources);
+#ifdef ANJAY_WITH_LWM2M11
+    /**
+     * Second call to list_resources from
+     * _anjay_attr_storage_remove_absent_resource_instances() because it needs
+     * to determine if resource is multiple before calling
+     * _anjay_dm_foreach_resource_instance()
+     */
+    _anjay_mock_dm_expect_list_resources(anjay, &OBJ42, 1, 0, resources);
+#endif // ANJAY_WITH_LWM2M11
+    AVS_UNIT_ASSERT_SUCCESS(
+            anjay_attr_storage_restore_legacy(anjay, (avs_stream_t *) &inbuf));
+    anjay_sched_run(anjay);
+
+    ANJAY_MUTEX_LOCK(anjay_unlocked, anjay);
+    AVS_UNIT_ASSERT_EQUAL(AVS_LIST_SIZE(anjay_unlocked->attr_storage.objects),
+                          1);
+    assert_restored_object_attrs(anjay_unlocked->attr_storage.objects);
+    ANJAY_MUTEX_UNLOCK(anjay);
+    PERSISTENCE_TEST_FINISH;
+}
+
+AVS_UNIT_TEST(attr_storage_persistence, restore_one_object_before_install) {
+    RESTORE_TEST_INIT(PERSIST_TEST_DATA);
+    AVS_UNIT_ASSERT_SUCCESS(
+            anjay_attr_storage_restore_legacy(anjay, (avs_stream_t *) &inbuf));
+    INSTALL_FAKE_OBJECT(42);
+
+    _anjay_mock_dm_expect_list_instances(
+            anjay, &OBJ42, 0, (const anjay_iid_t[]) { 1, ANJAY_ID_INVALID });
+    const anjay_mock_dm_res_entry_t resources[] = { { 3, ANJAY_DM_RES_RW,
+                                                      ANJAY_DM_RES_PRESENT },
+                                                    ANJAY_MOCK_DM_RES_END };
+    /**
+     * First call to list_resources from
+     * _anjay_attr_storage_remove_absent_resources()
+     */
+    _anjay_mock_dm_expect_list_resources(anjay, &OBJ42, 1, 0, resources);
+#ifdef ANJAY_WITH_LWM2M11
+    /**
+     * Second call to list_resources from
+     * _anjay_attr_storage_remove_absent_resource_instances() because it needs
+     * to determine if resource is multiple before calling
+     * _anjay_dm_foreach_resource_instance()
+     */
+    _anjay_mock_dm_expect_list_resources(anjay, &OBJ42, 1, 0, resources);
+#endif // ANJAY_WITH_LWM2M11
+    /* Object registration notification job runs after attribute removal. */
+    _anjay_mock_dm_expect_list_instances(
+            anjay, &OBJ42, 0, (const anjay_iid_t[]) { 1, ANJAY_ID_INVALID });
+    anjay_sched_run(anjay);
+
+    ANJAY_MUTEX_LOCK(anjay_unlocked, anjay);
+    AVS_UNIT_ASSERT_EQUAL(AVS_LIST_SIZE(anjay_unlocked->attr_storage.objects),
+                          1);
+    assert_restored_object_attrs(anjay_unlocked->attr_storage.objects);
     ANJAY_MUTEX_UNLOCK(anjay);
     PERSISTENCE_TEST_FINISH;
 }
@@ -502,6 +568,15 @@ AVS_UNIT_TEST(attr_storage_persistence, restore_all_objects) {
                      });
     ANJAY_MUTEX_UNLOCK(anjay);
 
+    /* Object registration notification job. */
+    _anjay_mock_dm_expect_list_instances(
+            anjay, &OBJ4, 0, (const anjay_iid_t[]) { ANJAY_ID_INVALID });
+    _anjay_mock_dm_expect_list_instances(
+            anjay, &OBJ42, 0, (const anjay_iid_t[]) { 1, ANJAY_ID_INVALID });
+    _anjay_mock_dm_expect_list_instances(
+            anjay, &OBJ517, 0, (const anjay_iid_t[]) { 516, ANJAY_ID_INVALID });
+
+    /* Restored attribute removal job. */
     _anjay_mock_dm_expect_list_instances(
             anjay, &OBJ4, 0, (const anjay_iid_t[]) { ANJAY_ID_INVALID });
     _anjay_mock_dm_expect_list_instances(
@@ -547,7 +622,8 @@ AVS_UNIT_TEST(attr_storage_persistence, restore_all_objects) {
                                          resources_of_obj517);
 #endif // ANJAY_WITH_LWM2M11
     AVS_UNIT_ASSERT_SUCCESS(
-            anjay_attr_storage_restore(anjay, (avs_stream_t *) &inbuf));
+            anjay_attr_storage_restore_legacy(anjay, (avs_stream_t *) &inbuf));
+    anjay_sched_run(anjay);
 
     ANJAY_MUTEX_LOCK(anjay_unlocked, anjay);
     AVS_UNIT_ASSERT_EQUAL(AVS_LIST_SIZE(anjay_unlocked->attr_storage.objects),
@@ -709,7 +785,8 @@ AVS_UNIT_TEST(attr_storage_persistence, restore_no_instances) {
     _anjay_mock_dm_expect_list_instances(
             anjay, &OBJ517, 0, (const anjay_iid_t[]) { ANJAY_ID_INVALID });
     AVS_UNIT_ASSERT_SUCCESS(
-            anjay_attr_storage_restore(anjay, (avs_stream_t *) &inbuf));
+            anjay_attr_storage_restore_legacy(anjay, (avs_stream_t *) &inbuf));
+    anjay_sched_run(anjay);
     ANJAY_MUTEX_LOCK(anjay_unlocked, anjay);
     AVS_UNIT_ASSERT_NULL(anjay_unlocked->attr_storage.objects);
     ANJAY_MUTEX_UNLOCK(anjay);
@@ -721,6 +798,13 @@ AVS_UNIT_TEST(attr_storage_persistence, restore_no_present_resources) {
     INSTALL_FAKE_OBJECT(42);
     INSTALL_FAKE_OBJECT(517);
 
+    /* Object registration notification job. */
+    _anjay_mock_dm_expect_list_instances(
+            anjay, &OBJ42, 0, (const anjay_iid_t[]) { 1, ANJAY_ID_INVALID });
+    _anjay_mock_dm_expect_list_instances(
+            anjay, &OBJ517, 0, (const anjay_iid_t[]) { 516, ANJAY_ID_INVALID });
+
+    /* Restored attribute removal job. */
     _anjay_mock_dm_expect_list_instances(
             anjay, &OBJ42, 0, (const anjay_iid_t[]) { 1, ANJAY_ID_INVALID });
     _anjay_mock_dm_expect_list_resources(
@@ -750,7 +834,8 @@ AVS_UNIT_TEST(attr_storage_persistence, restore_no_present_resources) {
                                                   ANJAY_MOCK_DM_RES_END });
 #endif // ANJAY_WITH_LWM2M11
     AVS_UNIT_ASSERT_SUCCESS(
-            anjay_attr_storage_restore(anjay, (avs_stream_t *) &inbuf));
+            anjay_attr_storage_restore_legacy(anjay, (avs_stream_t *) &inbuf));
+    anjay_sched_run(anjay);
     ANJAY_MUTEX_LOCK(anjay_unlocked, anjay);
     AVS_UNIT_ASSERT_NULL(anjay_unlocked->attr_storage.objects);
     ANJAY_MUTEX_UNLOCK(anjay);
@@ -817,14 +902,8 @@ AVS_UNIT_TEST(attr_storage_persistence, restore_broken_stream) {
                      });
     ANJAY_MUTEX_UNLOCK(anjay);
 
-    _anjay_mock_dm_expect_list_instances(
-            anjay, &OBJ517, 0, (const anjay_iid_t[]) { 518, ANJAY_ID_INVALID });
-    _anjay_mock_dm_expect_list_resources(anjay, &OBJ517, 518, 0,
-                                         (const anjay_mock_dm_res_entry_t[]) {
-                                                 ANJAY_MOCK_DM_RES_END });
-
     AVS_UNIT_ASSERT_FAILED(
-            anjay_attr_storage_restore(anjay, (avs_stream_t *) &inbuf));
+            anjay_attr_storage_restore_legacy(anjay, (avs_stream_t *) &inbuf));
 
     ANJAY_MUTEX_LOCK(anjay_unlocked, anjay);
     // Previously set attributes should remain untouched
@@ -924,16 +1003,8 @@ AVS_UNIT_TEST(attr_storage_persistence, restore_insane_data) {
                      });
     ANJAY_MUTEX_UNLOCK(anjay);
 
-    _anjay_mock_dm_expect_list_instances(
-            anjay, &OBJ517, 0, (const anjay_iid_t[]) { 518, ANJAY_ID_INVALID });
-    _anjay_mock_dm_expect_list_resources(
-            anjay, &OBJ517, 518, 0,
-            (const anjay_mock_dm_res_entry_t[]) { { 519, ANJAY_DM_RES_RW,
-                                                    ANJAY_DM_RES_PRESENT },
-                                                  ANJAY_MOCK_DM_RES_END });
-
     AVS_UNIT_ASSERT_FAILED(
-            anjay_attr_storage_restore(anjay, (avs_stream_t *) &inbuf));
+            anjay_attr_storage_restore_legacy(anjay, (avs_stream_t *) &inbuf));
 
     ANJAY_MUTEX_LOCK(anjay_unlocked, anjay);
     // Previously set attributes should remain untouched
@@ -1015,21 +1086,21 @@ static const char TEST_DATA_WITH_EMPTY_RID_ATTRS[] =
                         /* step */ "\x7f\xf8\x00\x00\x00\x00\x00\x00";
 /*********** EMPTY ATTRIBUTES END ***********/
 
-#define DEFINE_UNIT_TEST_RESTORE_DATA_WITH_EMPTY(Suffix)                     \
-    AVS_UNIT_TEST(attr_storage_persistence,                                  \
-                  restore_data_with_empty_##Suffix) {                        \
-        RESTORE_TEST_INIT(TEST_DATA_WITH_EMPTY_##Suffix);                    \
-        INSTALL_FAKE_OBJECT(4);                                              \
-        INSTALL_FAKE_OBJECT(42);                                             \
-        INSTALL_FAKE_OBJECT(517);                                            \
-                                                                             \
-        AVS_UNIT_ASSERT_FAILED(                                              \
-                anjay_attr_storage_restore(anjay, (avs_stream_t *) &inbuf)); \
-                                                                             \
-        ANJAY_MUTEX_LOCK(anjay_unlocked, anjay);                             \
-        AVS_UNIT_ASSERT_NULL(anjay_unlocked->attr_storage.objects);          \
-        ANJAY_MUTEX_UNLOCK(anjay);                                           \
-        PERSISTENCE_TEST_FINISH;                                             \
+#define DEFINE_UNIT_TEST_RESTORE_DATA_WITH_EMPTY(Suffix)            \
+    AVS_UNIT_TEST(attr_storage_persistence,                         \
+                  restore_data_with_empty_##Suffix) {               \
+        RESTORE_TEST_INIT(TEST_DATA_WITH_EMPTY_##Suffix);           \
+        INSTALL_FAKE_OBJECT(4);                                     \
+        INSTALL_FAKE_OBJECT(42);                                    \
+        INSTALL_FAKE_OBJECT(517);                                   \
+                                                                    \
+        AVS_UNIT_ASSERT_FAILED(anjay_attr_storage_restore_legacy(   \
+                anjay, (avs_stream_t *) &inbuf));                   \
+                                                                    \
+        ANJAY_MUTEX_LOCK(anjay_unlocked, anjay);                    \
+        AVS_UNIT_ASSERT_NULL(anjay_unlocked->attr_storage.objects); \
+        ANJAY_MUTEX_UNLOCK(anjay);                                  \
+        PERSISTENCE_TEST_FINISH;                                    \
     }
 
 DEFINE_UNIT_TEST_RESTORE_DATA_WITH_EMPTY(OID_ATTRS)
@@ -1045,7 +1116,7 @@ AVS_UNIT_TEST(attr_storage_persistence, restore_data_with_bad_magic) {
     INSTALL_FAKE_OBJECT(517);
 
     AVS_UNIT_ASSERT_FAILED(
-            anjay_attr_storage_restore(anjay, (avs_stream_t *) &inbuf));
+            anjay_attr_storage_restore_legacy(anjay, (avs_stream_t *) &inbuf));
 
     ANJAY_MUTEX_LOCK(anjay_unlocked, anjay);
     AVS_UNIT_ASSERT_NULL(anjay_unlocked->attr_storage.objects);
@@ -1088,14 +1159,8 @@ AVS_UNIT_TEST(attr_storage_persistence, restore_duplicate_oid) {
                      });
     ANJAY_MUTEX_UNLOCK(anjay);
 
-    _anjay_mock_dm_expect_list_instances(
-            anjay, &OBJ4, 0, (const anjay_iid_t[]) { 5, ANJAY_ID_INVALID });
-    _anjay_mock_dm_expect_list_resources(anjay, &OBJ4, 5, 0,
-                                         (const anjay_mock_dm_res_entry_t[]) {
-                                                 ANJAY_MOCK_DM_RES_END });
-
     AVS_UNIT_ASSERT_FAILED(
-            anjay_attr_storage_restore(anjay, (avs_stream_t *) &inbuf));
+            anjay_attr_storage_restore_legacy(anjay, (avs_stream_t *) &inbuf));
 
     ANJAY_MUTEX_LOCK(anjay_unlocked, anjay);
     // Previously set attributes should remain untouched

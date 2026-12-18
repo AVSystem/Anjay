@@ -9,6 +9,11 @@
 Standalone LwM2M Object implementations
 =======================================
 
+.. warning::
+    Standalone Security and Server Objects support is suspended in Anjay 4.0.0.
+    Please contact AVSystem for further information.
+
+
 As described in :doc:`../BasicClient/BC-MandatoryObjects`, Anjay contains
 implementations of some LwM2M Core Objects, including the LwM2M Security (0) and
 LwM2M Server (1) objects.

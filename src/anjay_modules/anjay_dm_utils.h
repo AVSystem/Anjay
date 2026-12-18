@@ -791,6 +791,9 @@ int _anjay_dm_call_transaction_rollback(
  */
 avs_error_t _anjay_dm_transaction_begin(anjay_unlocked_t *anjay);
 
+/** Checks whether any data model transaction is currently active. */
+bool _anjay_dm_transaction_in_progress(anjay_unlocked_t *anjay);
+
 /**
  * Includes a given object in transaction, calling its <c>transaction_begin</c>
  * handler if not already called during the current global transaction.
@@ -1031,12 +1034,11 @@ int _anjay_ret_objlnk_unlocked(anjay_unlocked_output_ctx_t *ctx,
 int _anjay_ret_u64_unlocked(anjay_unlocked_output_ctx_t *ctx, uint64_t value);
 #endif // ANJAY_WITH_LWM2M11
 
-#if defined(ANJAY_WITH_SECURITY_STRUCTURED)
+#ifdef ANJAY_WITH_SECURITY_STRUCTURED
 int _anjay_ret_security_info_unlocked(
         anjay_unlocked_output_ctx_t *ctx,
         const avs_crypto_security_info_union_t *desc);
-#endif /* defined(ANJAY_WITH_SECURITY_STRUCTURED) || \
-          defined(ANJAY_WITH_MODULE_SECURITY_ENGINE_SUPPORT) */
+#endif // ANJAY_WITH_SECURITY_STRUCTURED
 
 int _anjay_get_bytes_unlocked(anjay_unlocked_input_ctx_t *ctx,
                               size_t *out_bytes_read,

@@ -28,7 +28,7 @@ class SeparateResponseTest(test_suite.Lwm2mSingleServerTest):
         self.serv.send(Lwm2mEmpty.matching(req)())
 
         # Separate Response: actual response
-        msg_id_generator = SequentialMsgIdGenerator(req.msg_id + 100)
+        msg_id_generator = coap.packet.SequentialMsgIdGenerator(req.msg_id + 100)
 
         req = Lwm2mCreated(msg_id=next(msg_id_generator),
                            token=req.token,

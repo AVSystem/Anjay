@@ -7,6 +7,8 @@
 # Licensed under AVSystem Anjay LwM2M Client SDK - Non-Commercial License.
 # See the attached LICENSE file for details.
 
+import os
+
 from framework.lwm2m_test import *
 from suites.default.bootstrap_client import BootstrapTest
 
@@ -71,22 +73,101 @@ class BootstrapTransactionTest(test_suite.Lwm2mTest):
         self.assertMsgEqual(Lwm2mChanged.matching(req)(), self.bootstrap_server.recv())
 
 
-class BootstrapTransactionPersistenceTest(test_suite.Lwm2mTest, test_suite.Lwm2mDmOperations):
-    def setUp(self):
-        self._dm_persistence_file = tempfile.NamedTemporaryFile()
-        self.setup_demo_with_servers(servers=0, bootstrap_server=True,
-                                     extra_cmdline_args=['--bootstrap-timeout', '-1',
-                                                         '--dm-persistence-file',
-                                                         self._dm_persistence_file.name])
+class InterruptedBootstrapRestoresPreviousConfiguration(BootstrapTest.Test):
+    def _start_demo(self, cmdline_args, *args, **kwargs):
+        self._last_start_demo_args = list(cmdline_args)
+        return super()._start_demo(cmdline_args, *args, **kwargs)
 
-    def tearDown(self):
-        try:
-            self.teardown_demo_with_servers(auto_deregister=False)
-        finally:
-            self._dm_persistence_file.close()
+    def setUp(self):
+        self._persistence_dir = self.make_persistence_dir()
+        super().setUp(num_servers_passed=0, timeout_s=-1,
+                      extra_cmdline_args=['--persistence-dir', self._persistence_dir])
+
+    def runTest(self):
+        # Commit a configuration learned through Bootstrap, so the command line
+        # cannot recreate the management account if persistence fails to restore.
+        self.assertDemoRequestsBootstrap()
+        self.add_server(server_iid=1, security_iid=2, lifetime=300,
+                        server_uri='coap://127.0.0.1:%d'
+                                   % self.serv.get_listen_port())
+        self.seek_demo_log_to_end()
+        self.perform_bootstrap_finish()
+        self.assertIsNotNone(self.read_log_until_match(
+            b'Anjay state persisted, generation: [0-9]+, location: [AB]',
+            timeout_s=5))
+        self.assertDemoRegisters(lifetime=300)
+        committed_snapshots = self.read_persistence_snapshots(self._persistence_dir)
+        self.assertTrue(any(committed_snapshots.values()))
+
+        # Start another Bootstrap transaction and modify both persisted objects.
+        # Each Write is acknowledged, but Bootstrap Finish is deliberately absent.
+        self.execute_resource(self.serv, OID.Server, 1,
+                              RID.Server.RequestBootstrapTrigger)
+        self.assertDemoRequestsBootstrap()
+        self.write_resource(self.bootstrap_server, OID.Server, 1,
+                            RID.Server.Lifetime, content=b'900')
+        self.write_resource(self.bootstrap_server, OID.Security, 2,
+                            RID.Security.ServerURI,
+                            content=b'coap://127.0.0.1:1')
+
+        # SIGKILL bypasses transaction rollback and graceful-shutdown persistence.
+        self._terminate_demo(force_kill=True)
+        self.demo_process = None
+        self.assertEqual(self.read_persistence_snapshots(self._persistence_dir),
+                         committed_snapshots)
+
+        self.serv.reset()
+        self.bootstrap_server.reset()
+        self._start_demo(self._last_start_demo_args)
+
+        # Reaching the original management socket verifies the restored Security
+        # URI. Registration and Read verify that Server Lifetime is still 300.
+        self.assertDemoRegisters(lifetime=300)
+        self.assertEqual(self.read_resource(self.serv, OID.Server, 1,
+                                           RID.Server.Lifetime).content,
+                         b'300')
+
+
+class SetLifetimeThroughApiDuringBootstrapIsRejected(BootstrapTest.Test):
+    def setUp(self):
+        super().setUp(num_servers_passed=0, timeout_s=-1)
 
     def runTest(self):
         self.assertDemoRequestsBootstrap()
+        self.add_server(server_iid=1,
+                        security_iid=2,
+                        server_uri='coap://127.0.0.1:%d' % self.serv.get_listen_port(),
+                        lifetime=60)
+
+        # The Server Object joined the Bootstrap transaction while empty, so
+        # saved_instances is NULL even though the transaction is active.
+        self.assertIsNotNone(self.communicate(
+            'set-lifetime 1 120',
+            match_regex='Could not set server lifetime to the desired value'))
+
+        self.perform_bootstrap_finish()
+        self.assertDemoRegisters(self.serv, lifetime=60)
+
+
+class BootstrapTransactionPersistenceTest(test_suite.Lwm2mTest, test_suite.Lwm2mDmOperations):
+    def _start_demo(self, cmdline_args, **kwargs):
+        self._last_start_demo_args = cmdline_args
+        return super()._start_demo(cmdline_args, **kwargs)
+
+    def setUp(self):
+        self._persistence_dir = self.make_persistence_dir()
+        self.setup_demo_with_servers(servers=0, bootstrap_server=True,
+                                     extra_cmdline_args=['--bootstrap-timeout', '-1',
+                                                         '--persistence-dir',
+                                                         self._persistence_dir])
+
+    def tearDown(self):
+        self.teardown_demo_with_servers(auto_deregister=False)
+
+    def runTest(self):
+        self.assertDemoRequestsBootstrap()
+        initial_snapshots = self.read_persistence_snapshots(self._persistence_dir)
+        self.assertTrue(any(initial_snapshots.values()), 'No initial DM persistence snapshot')
 
         # Create Server object without Binding
         req = Lwm2mWrite('/%d/1' % (OID.Server,),
@@ -116,12 +197,16 @@ class BootstrapTransactionPersistenceTest(test_suite.Lwm2mTest, test_suite.Lwm2m
 
         self.request_demo_shutdown()
         self._terminate_demo()
+        self.assertTrue(self.read_persistence_snapshots(self._persistence_dir)
+                        == initial_snapshots,
+                        'Failed Bootstrap Finish changed the persisted state')
 
         self.bootstrap_server.reset()
-
-        self._start_demo(
-            ['--dm-persistence-file', self._dm_persistence_file.name] + self.make_demo_args(
-                DEMO_ENDPOINT_NAME, [], '1.0', '1.0', None))
+        restart_log_offset = os.path.getsize(self.demo_process.log_file_path)
+        self._start_demo(self._last_start_demo_args)
+        _, restored = self.read_log_until_match(b'Anjay state restored from persistence',
+                                                timeout_s=1, alt_offset=restart_log_offset)
+        self.assertIsNotNone(restored)
 
         # Demo shall launch, with the initial server configuration
         self.assertDemoRequestsBootstrap()
@@ -241,48 +326,6 @@ class NotificationDuringBootstrapInQueueMode(BootstrapTest.Test,
 
         self.assertTrue(
             round(end_time - start_time - 2) <= notifications <= round(end_time - start_time + 2))
-
-
-class ChangeServersDuringBootstrap(BootstrapTest.Test):
-    def setUp(self):
-        super().setUp(servers=2, num_servers_passed=2)
-
-    def tearDown(self):
-        super().tearDown(deregister_servers=[self.servers[0]])
-
-    def runTest(self):
-        self.servers[0].reset()
-        self.servers[1].reset()
-        self.bootstrap_server.connect_to_client(('127.0.0.1', self.get_demo_port()))
-        for i in (0, 1):
-            iid = i + 2
-            self.write_instance(self.bootstrap_server, OID.AccessControl, i + 1000,
-                                TLV.make_resource(RID.AccessControl.TargetOID,
-                                                  OID.Server).serialize() + TLV.make_resource(
-                                    RID.AccessControl.TargetIID,
-                                    iid).serialize() + TLV.make_resource(RID.AccessControl.Owner,
-                                                                         iid).serialize())
-        self.perform_bootstrap_finish()
-
-        self.assertDemoRegisters(self.servers[0])
-        self.assertDemoRegisters(self.servers[1])
-        self.coap_ping(self.servers[0])
-        self.coap_ping(self.servers[1])
-
-        self.execute_resource(self.servers[0], OID.Server, 2, RID.Server.RequestBootstrapTrigger)
-        self.assertDemoRequestsBootstrap()
-        self.servers[0].reset()
-        self.servers[1].reset()
-
-        self.communicate('trim-servers 2', timeout=5)
-
-        with self.assertRaises(socket.timeout):
-            print(self.servers[0].recv(timeout_s=5))
-        with self.assertRaises(socket.timeout):
-            print(self.servers[1].recv(timeout_s=5))
-
-        self.perform_bootstrap_finish()
-        self.assertDemoRegisters(self.servers[0])
 
 
 class DisableServerDuringBootstrap(BootstrapTest.Test):

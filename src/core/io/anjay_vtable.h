@@ -40,12 +40,11 @@ typedef int (*anjay_output_ctx_boolean_t)(anjay_unlocked_output_ctx_t *, bool);
 typedef int (*anjay_output_ctx_objlnk_t)(anjay_unlocked_output_ctx_t *,
                                          anjay_oid_t,
                                          anjay_iid_t);
-#if defined(ANJAY_WITH_SECURITY_STRUCTURED)
+#ifdef ANJAY_WITH_SECURITY_STRUCTURED
 typedef int (*anjay_output_ctx_security_info_t)(
         anjay_unlocked_output_ctx_t *,
         const avs_crypto_security_info_union_t *);
-#endif /* defined(ANJAY_WITH_SECURITY_STRUCTURED) || \
-          defined(ANJAY_WITH_MODULE_SECURITY_ENGINE_SUPPORT) */
+#endif // ANJAY_WITH_SECURITY_STRUCTURED
 typedef int (*anjay_output_ctx_start_aggregate_t)(
         anjay_unlocked_output_ctx_t *);
 typedef int (*anjay_output_ctx_set_path_t)(anjay_unlocked_output_ctx_t *,
@@ -65,10 +64,9 @@ struct anjay_output_ctx_vtable_struct {
     anjay_output_ctx_floating_t floating;
     anjay_output_ctx_boolean_t boolean;
     anjay_output_ctx_objlnk_t objlnk;
-#if defined(ANJAY_WITH_SECURITY_STRUCTURED)
+#ifdef ANJAY_WITH_SECURITY_STRUCTURED
     anjay_output_ctx_security_info_t security_info;
-#endif /* defined(ANJAY_WITH_SECURITY_STRUCTURED) || \
-          defined(ANJAY_WITH_MODULE_SECURITY_ENGINE_SUPPORT) */
+#endif // ANJAY_WITH_SECURITY_STRUCTURED
     anjay_output_ctx_start_aggregate_t start_aggregate;
     anjay_output_ctx_set_path_t set_path;
     anjay_output_ctx_clear_path_t clear_path;

@@ -29,6 +29,7 @@ add_custom_command(TARGET tutorial_examples
                         -DWITH_DEMO=OFF
                         -DWITH_MODULE_advanced_fw_update=ON
                         -DWITH_LWM2M_GATEWAY=ON
+                        -DWITH_RESTORE_LEGACY_STATE_API=ON
                         -DCMAKE_BUILD_TYPE=Debug
                         -DWITH_UNSECURE_CONNECTIONS=ON
                    COMMAND ${CMAKE_COMMAND} --build . --target install -- -j${NPROC}

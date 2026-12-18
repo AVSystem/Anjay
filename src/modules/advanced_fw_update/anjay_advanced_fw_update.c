@@ -300,7 +300,10 @@ static int user_state_ensure_stream_open(anjay_unlocked_t *anjay,
     ANJAY_MUTEX_UNLOCK_FOR_CALLBACK(anjay_locked, anjay);
     result = user->handlers->stream_open(inst->iid, user->arg);
     ANJAY_MUTEX_LOCK_AFTER_CALLBACK(anjay_locked);
-    if (!result) {
+    if (result) {
+        fw_log(ERROR, _("stream_open() failed, IID: ") "%u" _(", code: ") "%d",
+               inst->iid, result);
+    } else {
         set_user_state(user, ANJAY_ADVANCED_FW_UPDATE_STATE_DOWNLOADING);
     }
     return result;
@@ -317,6 +320,10 @@ static int user_state_stream_write(anjay_unlocked_t *anjay,
     result = inst->user_state.handlers->stream_write(
             inst->iid, inst->user_state.arg, data, length);
     ANJAY_MUTEX_LOCK_AFTER_CALLBACK(anjay_locked);
+    if (result) {
+        fw_log(ERROR, _("stream_write() failed, IID: ") "%u" _(", code: ") "%d",
+               inst->iid, result);
+    }
     return result;
 }
 
@@ -399,6 +406,9 @@ static int finish_user_stream(anjay_unlocked_t *anjay,
                                                       inst->user_state.arg);
     ANJAY_MUTEX_LOCK_AFTER_CALLBACK(anjay_locked);
     if (result) {
+        fw_log(ERROR,
+               _("stream_finish() failed, IID: ") "%u" _(", code: ") "%d",
+               inst->iid, result);
         set_user_state(&inst->user_state, ANJAY_ADVANCED_FW_UPDATE_STATE_IDLE);
     } else {
         set_user_state(&inst->user_state,
@@ -778,8 +788,6 @@ static avs_error_t download_write_block(anjay_t *anjay_locked,
             result = user_state_stream_write(anjay, inst, data, data_size);
         }
         if (result) {
-            fw_log(ERROR, _("could not write firmware"));
-
             handle_err_result(anjay, fw, inst,
                               ANJAY_ADVANCED_FW_UPDATE_STATE_IDLE, result,
                               ANJAY_ADVANCED_FW_UPDATE_RESULT_NOT_ENOUGH_SPACE);

@@ -29,6 +29,9 @@ typedef struct {
     const anjay_dm_object_def_t *def;
     int32_t network_bearer;
     int32_t location_area_code;
+    int32_t mcc;
+    int32_t mnc;
+    int32_t serving_cell_id;
 } conn_monitoring_repr_t;
 
 static inline conn_monitoring_repr_t *
@@ -87,8 +90,8 @@ static int cm_resource_read(anjay_t *anjay,
                             anjay_riid_t riid,
                             anjay_output_ctx_t *ctx) {
     (void) anjay;
-    (void) obj_ptr;
     (void) iid;
+    conn_monitoring_repr_t *cm = get_cm(obj_ptr);
 
     enum {
         NB_CELLULAR_GSM = 0,
@@ -109,11 +112,9 @@ static int cm_resource_read(anjay_t *anjay,
     };
 
     switch (rid) {
-    case CM_RES_NETWORK_BEARER: {
+    case CM_RES_NETWORK_BEARER:
         assert(riid == ANJAY_ID_INVALID);
-        conn_monitoring_repr_t *cm = get_cm(obj_ptr);
         return anjay_ret_i32(ctx, cm->network_bearer);
-    }
     case CM_RES_AVAILABLE_NETWORK_BEARER:
         switch (riid) {
         case 0:
@@ -151,18 +152,16 @@ static int cm_resource_read(anjay_t *anjay,
         return anjay_ret_string(ctx, "internet");
     case CM_RES_CELL_ID:
         assert(riid == ANJAY_ID_INVALID);
-        return anjay_ret_i32(ctx, 12345);
+        return anjay_ret_i32(ctx, cm->serving_cell_id);
     case CM_RES_SMNC:
         assert(riid == ANJAY_ID_INVALID);
-        return anjay_ret_i32(ctx, 0);
+        return anjay_ret_i32(ctx, cm->mnc);
     case CM_RES_SMCC:
         assert(riid == ANJAY_ID_INVALID);
-        return anjay_ret_i32(ctx, 0);
-    case CM_RES_LAC: {
+        return anjay_ret_i32(ctx, cm->mcc);
+    case CM_RES_LAC:
         assert(riid == ANJAY_ID_INVALID);
-        conn_monitoring_repr_t *cm = get_cm(obj_ptr);
         return anjay_ret_i32(ctx, cm->location_area_code);
-    }
     default:
         AVS_UNREACHABLE(
                 "Read handler called on unknown or non-readable resource");
@@ -211,7 +210,10 @@ static const anjay_dm_object_def_t CONN_MONITORING = {
 };
 
 const anjay_dm_object_def_t **cm_object_create(int32_t network_bearer,
-                                               int32_t location_area_code) {
+                                               int32_t location_area_code,
+                                               int32_t mcc,
+                                               int32_t mnc,
+                                               int32_t serving_cell_id) {
     conn_monitoring_repr_t *repr = (conn_monitoring_repr_t *) avs_calloc(
             1, sizeof(conn_monitoring_repr_t));
     if (!repr) {
@@ -221,6 +223,9 @@ const anjay_dm_object_def_t **cm_object_create(int32_t network_bearer,
     repr->def = &CONN_MONITORING;
     repr->network_bearer = network_bearer;
     repr->location_area_code = location_area_code;
+    repr->mcc = mcc;
+    repr->mnc = mnc;
+    repr->serving_cell_id = serving_cell_id;
 
     return &repr->def;
 }

@@ -126,7 +126,7 @@ static int read_security_info_ret_bytes_append(
     return 0;
 }
 
-#if defined(ANJAY_WITH_SECURITY_STRUCTURED)
+#ifdef ANJAY_WITH_SECURITY_STRUCTURED
 static int read_security_info_ret_security_info(
         anjay_unlocked_output_ctx_t *ctx_,
         const avs_crypto_security_info_union_t *info) {
@@ -198,16 +198,14 @@ static int read_security_info_ret_security_info(
         return -1;
     }
 }
-#endif /* defined(ANJAY_WITH_SECURITY_STRUCTURED) || \
-          defined(ANJAY_WITH_MODULE_SECURITY_ENGINE_SUPPORT) */
+#endif // ANJAY_WITH_SECURITY_STRUCTURED
 
 static const anjay_output_ctx_vtable_t READ_SECURITY_INFO_VTABLE = {
     .bytes_begin = read_security_info_ret_bytes_begin
-#if defined(ANJAY_WITH_SECURITY_STRUCTURED)
+#ifdef ANJAY_WITH_SECURITY_STRUCTURED
     ,
     .security_info = read_security_info_ret_security_info
-#endif /* defined(ANJAY_WITH_SECURITY_STRUCTURED) || \
-          defined(ANJAY_WITH_MODULE_SECURITY_ENGINE_SUPPORT) */
+#endif // ANJAY_WITH_SECURITY_STRUCTURED
 };
 
 static const anjay_ret_bytes_ctx_vtable_t READ_SECURITY_INFO_BYTES_VTABLE = {
@@ -415,14 +413,22 @@ avs_error_t _anjay_server_connection_internal_bring_online(
         if (!connection->stateful
                 || _anjay_was_connection_id_resumed(connection->conn_socket_)) {
             connection->state = ANJAY_SERVER_CONNECTION_STABLE;
-            anjay_log(INFO, "statelessly resumed connection");
+            anjay_log(INFO,
+                      _("statelessly resumed connection, SSID: ") "%u" _(
+                              ", transport: ") "%s",
+                      server->ssid, def->name);
         } else {
             connection->state = ANJAY_SERVER_CONNECTION_FRESHLY_CONNECTED;
-            anjay_log(INFO, "statefully resumed connection");
+            anjay_log(INFO,
+                      _("statefully resumed connection, SSID: ") "%u" _(
+                              ", transport: ") "%s",
+                      server->ssid, def->name);
         }
     } else {
         connection->state = ANJAY_SERVER_CONNECTION_FRESHLY_CONNECTED;
-        anjay_log(INFO, "reconnected");
+        anjay_log(INFO,
+                  _("socket connected, SSID: ") "%u" _(", transport: ") "%s",
+                  server->ssid, def->name);
     }
     // NOTE: needs_observe_flush also controls flushing Send messages,
     // so we need it even if there are no observations due to new session

@@ -126,7 +126,10 @@ void test_notify_time_dependent(anjay_t *anjay,
                                 const anjay_dm_object_def_t **def);
 
 const anjay_dm_object_def_t **cm_object_create(int32_t network_bearer,
-                                               int32_t location_area_code);
+                                               int32_t location_area_code,
+                                               int32_t mcc,
+                                               int32_t mnc,
+                                               int32_t serving_cell_id);
 void cm_object_release(const anjay_dm_object_def_t **def);
 void cm_notify_time_dependent(anjay_t *anjay,
                               const anjay_dm_object_def_t **def);

@@ -83,7 +83,10 @@ static int deactivate_server(anjay_server_info_t *server) {
     if (avs_time_real_valid(server->reactivate_time)
             && _anjay_server_sched_activate(server)) {
         // not much we can do other than removing the server altogether
-        anjay_log(ERROR, _("could not reschedule server reactivation"));
+        anjay_log(
+                ERROR,
+                _("could not reschedule server reactivation, SSID: ") "%" PRIu16,
+                server->ssid);
 #ifdef ANJAY_WITH_CONN_STATUS_API
         _anjay_check_server_connection_status(server);
 #endif // ANJAY_WITH_CONN_STATUS_API
@@ -192,10 +195,11 @@ void _anjay_server_on_failure(anjay_server_info_t *server,
                 }
 
                 anjay_log(INFO,
-                          _("Registration Retry ") "%" PRIu32 "/%" PRIu32 _(
-                                  " scheduled in ") "%" PRIu32 _(" seconds"),
+                          _("Registration Retry ") "%" PRIu32 "/%" PRIu32
+                                  _(" scheduled in ") "%" PRIu32 _(
+                                          " seconds, SSID: ") "%" PRIu16,
                           server->registration_attempts, params.retry_count - 1,
-                          registration_retry_time);
+                          registration_retry_time, server->ssid);
 
                 server->reactivate_time =
                         avs_time_real_add(avs_time_real_now(), retry_timer);
@@ -204,11 +208,12 @@ void _anjay_server_on_failure(anjay_server_info_t *server,
             } else if (server->registration_sequences_performed + 1
                        < params.sequence_retry_count) {
                 anjay_log(INFO,
-                          _("Sequence Retry ") "%" PRIu32 "/%" PRIu32 _(
-                                  " scheduled in ") "%" PRIu32 _(" seconds"),
+                          _("Sequence Retry ") "%" PRIu32 "/%" PRIu32
+                                  _(" scheduled in ") "%" PRIu32 _(
+                                          " seconds, SSID: ") "%" PRIu16,
                           server->registration_sequences_performed + 1,
                           params.sequence_retry_count - 1,
-                          params.sequence_delay_timer_s);
+                          params.sequence_delay_timer_s, server->ssid);
 
                 ++server->registration_sequences_performed;
                 server->registration_attempts = 0;

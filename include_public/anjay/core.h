@@ -113,6 +113,8 @@ typedef struct {
 } anjay_lwm2m_version_config_t;
 #endif // ANJAY_WITH_LWM2M11
 
+// defined(ANJAY_WITH_EST_ENGINE_SUPPORT)
+
 // NOTE: A lot of code depends on numerical values of these constants.
 // Please be careful when refactoring.
 typedef enum {
@@ -386,6 +388,232 @@ typedef void anjay_server_communication_error_cb_t(void *arg,
                                                    anjay_t *anjay,
                                                    anjay_ssid_t ssid,
                                                    uint8_t code);
+
+#ifdef AVS_COMMONS_WITH_AVS_PERSISTENCE
+/**
+ * Access modes supported by the persistence open callback.
+ */
+typedef enum {
+    /**
+     * Opens an existing persistence file for reading.
+     *
+     * The returned stream only needs to support read operations.
+     *
+     * If the file does not exist, the callback shall return
+     * avs_errno(AVS_ENOENT).
+     */
+    ANJAY_PERSISTENCE_OPEN_READ,
+
+    /**
+     * Opens a persistence file for writing, truncating its existing contents.
+     *
+     * The returned stream only needs to support write operations.
+     *
+     * If the file already exists, its contents shall be discarded.
+     * Otherwise, a new file shall be created.
+     *
+     * If no data is written, successfully closing the stream shall
+     * leave the file empty.
+     */
+    ANJAY_PERSISTENCE_OPEN_WRITE_TRUNCATE
+} anjay_persistence_open_mode_t;
+
+/**
+ * Identifies one of the two persistence storage locations used by Anjay.
+ *
+ * Anjay alternates between two locations when persisting its state.
+ * The initial state is written to location A. Each subsequent update is
+ * written to the currently inactive location, which becomes the active
+ * persistence location once the new state has been successfully committed
+ * to persistent storage.
+ *
+ * This ensures that the previously persisted state is not overwritten
+ * while a new state is being written. If the write fails, the previously
+ * active location remains unchanged.
+ *
+ * The application is responsible for mapping each location identifier
+ * to a separate storage area. The underlying storage mechanism and
+ * physical locations are determined by the application.
+ */
+typedef enum {
+    /** First persistence location, used for the initial write. */
+    ANJAY_PERSISTENCE_LOCATION_A,
+
+    /** Second persistence location, used alternately with location A. */
+    ANJAY_PERSISTENCE_LOCATION_B
+} anjay_persistence_location_t;
+
+/**
+ * Opens a persistence file for reading or writing.
+ *
+ * Anjay uses two alternating persistence files to preserve the previously
+ * stored state while writing a new one. See @ref anjay_persistence_location_t
+ * for details.
+ *
+ * The application is responsible for providing access to the underlying
+ * storage and mapping each file identifier to a separate storage location.
+ *
+ * @param arg               Application-provided argument, configured through
+ *                          @c persistence_cb_arg in @ref anjay_configuration_t.
+ * @param location          Identifier of the persistence storage location to
+ *                          open.
+ * @param mode              Requested access mode.
+ * @param out_stream        Pointer to a stream pointer to initialize.
+ *                          On success, the callback shall set it to a valid
+ *                          stream. On failure, it shall be set to NULL.
+ *
+ * @returns AVS_OK on success, or an error code on failure.
+ *
+ * In @ref ANJAY_PERSISTENCE_OPEN_READ mode:
+ * - the returned stream only needs to support reading,
+ * - if the file does not exist, avs_errno(AVS_ENOENT) shall be returned.
+ *
+ * In @ref ANJAY_PERSISTENCE_OPEN_WRITE_TRUNCATE mode:
+ * - the returned stream only needs to support writing,
+ * - an existing file shall be truncated,
+ * - a missing file shall be created.
+ *
+ * Anjay will pass each successfully opened stream to the persistence close
+ * callback when it is no longer needed. The application shall not close
+ * or destroy the stream before that callback is invoked.
+ */
+typedef avs_error_t
+anjay_persistence_open_cb_t(void *arg,
+                            anjay_persistence_location_t location,
+                            anjay_persistence_open_mode_t mode,
+                            avs_stream_t **out_stream);
+
+/**
+ * Closes a previously opened persistence stream.
+ *
+ * This callback is responsible for closing the underlying storage,
+ * destroying the stream, and releasing all associated resources.
+ * These resources shall be released even if closing the stream fails.
+ *
+ * For streams opened in @ref ANJAY_PERSISTENCE_OPEN_WRITE_TRUNCATE mode,
+ * returning AVS_OK indicates that all data written to the stream has
+ * been successfully committed to persistent storage. Any failure to
+ * commit the data shall be reported as an error.
+ *
+ * @param arg     Application-provided argument, configured through
+ *                @c persistence_cb_arg in @ref anjay_configuration_t.
+ * @param stream  Stream to close and destroy. Anjay will not access
+ *                the stream after invoking this callback.
+ *
+ * @returns AVS_OK on success, or an error code on failure.
+ */
+typedef avs_error_t anjay_persistence_close_cb_t(void *arg,
+                                                 avs_stream_t *stream);
+
+/**
+ * Reports a fatal failure to store new Anjay state. Anjay calls this
+ * function once per failed store attempt, including failures to schedule or
+ * reschedule the store job, open the stream, write the state, or commit it.
+ * If the stream was opened successfully, Anjay calls this function after the
+ * persistence close callback returns.
+ *
+ * After this failure, Anjay's state may be uncertain. Continuing to operate
+ * in this state may corrupt data or cause data loss after a restart.
+ *
+ * The application determines how to recover but it is recommended to shutdown
+ * Anjay and restart the device. The callback runs synchronously within the
+ * Anjay operation.
+ *
+ * NOTE: With <c>ANJAY_WITH_EVENT_LOOP</c> enabled, it is safe to call
+ * @ref anjay_event_loop_interrupt from this callback.
+ *
+ * WARNING: Defer other calls to Anjay APIs until the enclosing Anjay operation
+ * returns.
+ *
+ * @param arg Application-provided context, configured through
+ *            @ref anjay_configuration_t::persistence_failure_cb_arg.
+ */
+typedef void anjay_persistence_failure_cb_t(void *arg);
+
+/**
+ * Restores Anjay state from the current persistence format.
+ *
+ * This function uses the persistence open and close callbacks configured
+ * in @ref anjay_configuration_t to read and restore previously stored
+ * Anjay state.
+ *
+ * The persisted state may have been stored by a different build of the
+ * library with a different set of enabled features (e.g. before a firmware
+ * update). Data of components that are not available in the current build
+ * is skipped, and components that have no data in the persisted state are
+ * left unchanged. Integrity of the whole persisted state is verified
+ * regardless.
+ *
+ * If restoration fails, the application may attempt to restore the state
+ * from the legacy persistence format using
+ * @ref anjay_persistence_restore_legacy_state.
+ *
+ * Call this function during initialization, after you install the modules
+ * that this function restores. You can install other objects, after restore
+ * and before the scheduler start.
+ *
+ * After commit, this function schedules cleanup of attributes for objects,
+ * instances, and resources that do not exist. If scheduling fails, this
+ * function returns an error but keeps the restored attributes.
+ *
+ * @param anjay Anjay instance whose state shall be restored.
+ *
+ * @returns AVS_OK on successful restoration, or an error code on failure.
+ */
+avs_error_t anjay_persistence_restore_state(anjay_t *anjay);
+
+#    ifdef ANJAY_WITH_RESTORE_LEGACY_STATE_API
+/**
+ * Callback for restoring Anjay state from the legacy persistence format.
+ *
+ * The application is responsible for locating the legacy persistence data
+ * and restoring the relevant objects in the order in which they were
+ * originally persisted.
+ *
+ * This callback is invoked by
+ * @ref anjay_persistence_restore_legacy_state.
+ *
+ * @param anjay Anjay instance into which the legacy state shall be restored.
+ * @param arg   Application-provided argument passed to
+ *              @ref anjay_persistence_restore_legacy_state.
+ *
+ * @returns AVS_OK on successful restoration,
+ *          avs_errno(AVS_ENOENT) if no legacy persistence data exists,
+ *          or another error code on failure.
+ */
+typedef avs_error_t anjay_restore_legacy_state_cb_t(anjay_t *anjay, void *arg);
+
+/**
+ * Restores Anjay state from the legacy persistence format and stores it
+ * using the current persistence format.
+ *
+ * This function is intended to support migration from older Anjay versions
+ * that used application-managed persistence.
+ *
+ * It invokes the application-provided callback to restore the legacy state.
+ * If restoration succeeds, Anjay attempts to store the restored state using
+ * the current persistence format.
+ *
+ * The application should call this function only if migration is necessary.
+ *
+ * Call this function during initialization, after you install the modules
+ * that this function restores. You can install other objects, after restore
+ * and before the scheduler start.
+ *
+ * @param anjay      Anjay instance whose state shall be restored.
+ * @param restore_cb Callback responsible for restoring the legacy state.
+ *                   Must not be NULL.
+ * @param arg        Application-provided argument passed to @p restore_cb. May
+ * be NULL.
+ *
+ * @returns AVS_OK if legacy restoration and subsequent persistence succeed,
+ *          or the error code returned by the restoration callback or
+ *          persistence operation on failure.
+ */
+avs_error_t anjay_persistence_restore_legacy_state(
+        anjay_t *anjay, anjay_restore_legacy_state_cb_t restore_cb, void *arg);
+#    endif // ANJAY_WITH_RESTORE_LEGACY_STATE_API
+#endif     // AVS_COMMONS_WITH_AVS_PERSISTENCE
 
 typedef struct anjay_configuration {
     /**
@@ -730,6 +958,8 @@ typedef struct anjay_configuration {
     bool rebuild_client_cert_chain;
 #endif // ANJAY_WITH_LWM2M11
 
+    // defined(ANJAY_WITH_EST_ENGINE_SUPPORT)
+
     /**
      * A handler called if acknowledgement for confirmable notification is
      * received from the Server or some error has occurred.
@@ -828,6 +1058,49 @@ typedef struct anjay_configuration {
      */
     avs_time_duration_t coap_downloader_retry_delay;
 #endif // ANJAY_WITH_COAP_DOWNLOAD
+#ifdef AVS_COMMONS_WITH_AVS_PERSISTENCE
+    /**
+     * Callback used by Anjay to open persistence storage for reading or
+     * writing.
+     *
+     * Must be set together with @ref persistence_close_cb and
+     * @ref persistence_failure_cb.
+     * Leave all callbacks NULL to disable automatic persistence.
+     */
+    anjay_persistence_open_cb_t *persistence_open_cb;
+
+    /**
+     * Callback used by Anjay to close persistence streams and ensure that
+     * written data is committed to persistent storage.
+     *
+     * Must be set together with @ref persistence_open_cb and
+     * @ref persistence_failure_cb.
+     * Leave all callbacks NULL to disable automatic persistence.
+     */
+    anjay_persistence_close_cb_t *persistence_close_cb;
+
+    /**
+     * Opaque argument that will be passed to the @ref persistence_open_cb and
+     * @ref persistence_close_cb callback functions.
+     *
+     * If <c>persistence_cb_arg</c> is NULL, this field is ignored.
+     */
+    void *persistence_cb_arg;
+
+    /**
+     * Callback for failures to store Anjay state.
+     *
+     * Must be set together with @ref persistence_open_cb and
+     * @ref persistence_close_cb.
+     * Leave all callbacks NULL to disable automatic persistence.
+     */
+    anjay_persistence_failure_cb_t *persistence_failure_cb;
+
+    /**
+     * Opaque context passed to @ref persistence_failure_cb when configured.
+     */
+    void *persistence_failure_cb_arg;
+#endif // AVS_COMMONS_WITH_AVS_PERSISTENCE
 } anjay_configuration_t;
 
 /**

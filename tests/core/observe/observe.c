@@ -243,47 +243,100 @@ AVS_UNIT_TEST(observe, simple) {
     DM_TEST_FINISH;
 }
 
+AVS_UNIT_TEST(observe, initial_response_error_cancels_registration) {
+    DM_TEST_INIT_WITH_SSIDS(4);
+    const avs_coap_observe_id_t observe_id = {
+        .token = {
+            .size = sizeof("Res4") - 1,
+            .bytes = "Res4"
+        }
+    };
+
+    DM_TEST_REQUEST(mocksocks[0], CON, GET,
+                    ID_TOKEN_RAW(0xFA3E, observe_id.token), OBSERVE(0),
+                    ACCEPT(65534), PATH("42", "69", "4"));
+    _anjay_mock_dm_expect_list_instances(
+            anjay, &OBJ, 0, (const anjay_iid_t[]) { 69, ANJAY_ID_INVALID });
+    _anjay_mock_dm_expect_list_resources(
+            anjay, &OBJ, 69, 0,
+            (const anjay_mock_dm_res_entry_t[]) { { 4, ANJAY_DM_RES_RW,
+                                                    ANJAY_DM_RES_PRESENT },
+                                                  ANJAY_MOCK_DM_RES_END });
+    _anjay_mock_dm_expect_resource_read(anjay, &OBJ, 69, 4, ANJAY_ID_INVALID, 0,
+                                        ANJAY_MOCK_DM_INT(0, 514));
+    DM_TEST_EXPECT_READ_NULL_ATTRS(ssids[0], 69, 4);
+    DM_TEST_EXPECT_RESPONSE(mocksocks[0], ACK, NOT_ACCEPTABLE,
+                            ID_TOKEN_RAW(0xFA3E, observe_id.token), NO_PAYLOAD);
+    expect_has_buffered_data_check(mocksocks[0], false);
+
+    AVS_UNIT_ASSERT_SUCCESS(anjay_serve(anjay, mocksocks[0]));
+    assert_observe_size(anjay, 0);
+
+    avs_error_t cancel_result;
+    ANJAY_MUTEX_LOCK(anjay_unlocked, anjay);
+    avs_coap_ctx_t *coap = _anjay_connection_get_coap((anjay_connection_ref_t) {
+        .server = *_anjay_servers_find_ptr(&anjay_unlocked->servers, ssids[0]),
+        .conn_type = ANJAY_CONNECTION_PRIMARY
+    });
+    AVS_UNIT_ASSERT_NOT_NULL(coap);
+    // Cancellation must fail because Anjay already removed the observation
+    // when it handled the request error.
+    cancel_result = avs_coap_observe_cancel(coap, observe_id);
+    ANJAY_MUTEX_UNLOCK(anjay);
+
+    AVS_UNIT_ASSERT_EQUAL(cancel_result.category, AVS_ERRNO_CATEGORY);
+    AVS_UNIT_ASSERT_EQUAL(cancel_result.code, AVS_EINVAL);
+    DM_TEST_FINISH;
+}
+
+static void expect_read_with_failed_attrs(anjay_t *anjay, anjay_ssid_t ssid) {
+    static const anjay_iid_t INSTANCES[] = { 14, 42, 69, ANJAY_ID_INVALID };
+    static const anjay_mock_dm_res_entry_t RESOURCES[] = {
+        { 0, ANJAY_DM_RES_RW, ANJAY_DM_RES_ABSENT },
+        { 1, ANJAY_DM_RES_RW, ANJAY_DM_RES_ABSENT },
+        { 2, ANJAY_DM_RES_RW, ANJAY_DM_RES_ABSENT },
+        { 3, ANJAY_DM_RES_RW, ANJAY_DM_RES_ABSENT },
+        { 4, ANJAY_DM_RES_RW, ANJAY_DM_RES_PRESENT },
+        { 5, ANJAY_DM_RES_RW, ANJAY_DM_RES_ABSENT },
+        { 6, ANJAY_DM_RES_RW, ANJAY_DM_RES_ABSENT },
+        ANJAY_MOCK_DM_RES_END
+    };
+
+    _anjay_mock_dm_expect_list_instances(anjay, &OBJ, 0, INSTANCES);
+    _anjay_mock_dm_expect_list_resources(anjay, &OBJ, 69, 0, RESOURCES);
+    _anjay_mock_dm_expect_resource_read(anjay, &OBJ, 69, 4, ANJAY_ID_INVALID, 0,
+                                        ANJAY_MOCK_DM_INT(0, 514));
+    _anjay_mock_dm_expect_list_instances(anjay, &OBJ, 0, INSTANCES);
+    _anjay_mock_dm_expect_list_resources(anjay, &OBJ, 69, 0, RESOURCES);
+    _anjay_mock_dm_expect_resource_read_attrs(anjay, &OBJ, 69, 4, ssid, -1,
+                                              NULL);
+}
+
 AVS_UNIT_TEST(observe, read_attrs_failed) {
     DM_TEST_INIT_WITH_SSIDS(4);
     DM_TEST_REQUEST(mocksocks[0], CON, GET, ID_TOKEN(0xFA3E, "Res4"),
                     OBSERVE(0), PATH("42", "69", "4"));
-    _anjay_mock_dm_expect_list_instances(
-            anjay, &OBJ, 0,
-            (const anjay_iid_t[]) { 14, 42, 69, ANJAY_ID_INVALID });
-    _anjay_mock_dm_expect_list_resources(
-            anjay, &OBJ, 69, 0,
-            (const anjay_mock_dm_res_entry_t[]) {
-                    { 0, ANJAY_DM_RES_RW, ANJAY_DM_RES_ABSENT },
-                    { 1, ANJAY_DM_RES_RW, ANJAY_DM_RES_ABSENT },
-                    { 2, ANJAY_DM_RES_RW, ANJAY_DM_RES_ABSENT },
-                    { 3, ANJAY_DM_RES_RW, ANJAY_DM_RES_ABSENT },
-                    { 4, ANJAY_DM_RES_RW, ANJAY_DM_RES_PRESENT },
-                    { 5, ANJAY_DM_RES_RW, ANJAY_DM_RES_ABSENT },
-                    { 6, ANJAY_DM_RES_RW, ANJAY_DM_RES_ABSENT },
-                    ANJAY_MOCK_DM_RES_END });
-    _anjay_mock_dm_expect_resource_read(anjay, &OBJ, 69, 4, ANJAY_ID_INVALID, 0,
-                                        ANJAY_MOCK_DM_INT(0, 514));
-    _anjay_mock_dm_expect_list_instances(
-            anjay, &OBJ, 0,
-            (const anjay_iid_t[]) { 14, 42, 69, ANJAY_ID_INVALID });
-    _anjay_mock_dm_expect_list_resources(
-            anjay, &OBJ, 69, 0,
-            (const anjay_mock_dm_res_entry_t[]) {
-                    { 0, ANJAY_DM_RES_RW, ANJAY_DM_RES_ABSENT },
-                    { 1, ANJAY_DM_RES_RW, ANJAY_DM_RES_ABSENT },
-                    { 2, ANJAY_DM_RES_RW, ANJAY_DM_RES_ABSENT },
-                    { 3, ANJAY_DM_RES_RW, ANJAY_DM_RES_ABSENT },
-                    { 4, ANJAY_DM_RES_RW, ANJAY_DM_RES_PRESENT },
-                    { 5, ANJAY_DM_RES_RW, ANJAY_DM_RES_ABSENT },
-                    { 6, ANJAY_DM_RES_RW, ANJAY_DM_RES_ABSENT },
-                    ANJAY_MOCK_DM_RES_END });
-    _anjay_mock_dm_expect_resource_read_attrs(anjay, &OBJ, 69, 4, 4, -1, NULL);
+    expect_read_with_failed_attrs(anjay, ssids[0]);
     DM_TEST_EXPECT_RESPONSE(mocksocks[0], ACK, CONTENT,
                             ID_TOKEN(0xFA3E, "Res4"), CONTENT_FORMAT(PLAINTEXT),
                             PAYLOAD("514"));
     expect_has_buffered_data_check(mocksocks[0], false);
     AVS_UNIT_ASSERT_SUCCESS(anjay_serve(anjay, mocksocks[0]));
     assert_observe_consistency(anjay);
+    assert_observe_size(anjay, 0);
+    DM_TEST_FINISH;
+}
+
+AVS_UNIT_TEST(observe, read_attrs_failed_with_unsupported_format) {
+    DM_TEST_INIT_WITH_SSIDS(4);
+    DM_TEST_REQUEST(mocksocks[0], CON, GET, ID_TOKEN(0xFA3E, "Res4"),
+                    OBSERVE(0), ACCEPT(65534), PATH("42", "69", "4"));
+    expect_read_with_failed_attrs(anjay, ssids[0]);
+    DM_TEST_EXPECT_RESPONSE(mocksocks[0], ACK, NOT_ACCEPTABLE,
+                            ID_TOKEN(0xFA3E, "Res4"), NO_PAYLOAD);
+    expect_has_buffered_data_check(mocksocks[0], false);
+
+    AVS_UNIT_ASSERT_SUCCESS(anjay_serve(anjay, mocksocks[0]));
     assert_observe_size(anjay, 0);
     DM_TEST_FINISH;
 }

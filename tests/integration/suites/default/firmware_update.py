@@ -25,9 +25,6 @@ from .access_control import AccessMask
 from .block_write import Block, equal_chunk_splitter
 from .connection_id import CoapServerWithProxy, disconnect_socket
 
-
-import pymbedtls
-
 class UpdateState:
     IDLE = 0
     DOWNLOADING = 1
@@ -1602,11 +1599,10 @@ class FirmwareUpdateCoapsTimeoutResumptionTest(
         self.wait_for_download()
 
 
-@unittest.skipIf(not pymbedtls.Context.supports_connection_id(),
-                 "connection_id support is not enabled in pymbedtls")
 class FirmwareUpdateCoapsSocketCloseResumptionWithCIDTest(
         FirmwareUpdate.CoapsDownloaderRetry):
     def setUp(self):
+        self.skipIfConnectionIDUnavailable()
         super().setUp(extra_cmdline_args=['--use-connection-id'])
 
     def runTest(self):
@@ -2527,12 +2523,11 @@ class FirmwareUpdateRestartWithDownloadingETagChange(
 # Keep in mind that in this test, we are testing the connection between the file server and the
 # client, as opposed to the previously mentioned test, where we test the connection between the
 # client and the LwM2M server.
-@unittest.skipIf(not pymbedtls.Context.supports_connection_id(),
-                 "connection_id support is not enabled in pymbedtls")
 class FirmwareUpdateCoapsUriConnectionID(FirmwareUpdate.TestWithCoapsServerProxy):
     REQUEST_FINAL_COUNT = 11
 
     def setUp(self):
+        self.skipIfConnectionIDUnavailable()
         super().setUp(garbage=10240)
 
     def tearDown(self):
@@ -2575,11 +2570,10 @@ class FirmwareUpdateCoapsUriConnectionID(FirmwareUpdate.TestWithCoapsServerProxy
             self.wait_for_download(20)
             self.assertFalse(self.server_thread[0].get_timeout_occurred())
 
-@unittest.skipIf(not pymbedtls.Context.supports_connection_id(),
-                 "connection_id support is not enabled in pymbedtls")
 class FirmwareUpdateCoapsUriConnectionIDSuspendAndReconnect(
     FirmwareUpdate.TestWithPartialCoapsDownloadAndRestart):
     def setUp(self):
+        self.skipIfConnectionIDUnavailable()
         extra_cmdline_args = ['--use-connection-id']
         super().setUp(extra_cmdline_args=extra_cmdline_args)
 

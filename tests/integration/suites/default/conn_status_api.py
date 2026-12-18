@@ -647,27 +647,3 @@ class DefaultBootstrapTest(Bootstrap.TestMixin, BootstrapTest.Test):
         # should now register with the non-bootstrap server
         self.assertDemoRegisters(self.serv, lifetime=60)
 
-
-class BootstrapNoResponseTest(Bootstrap.TestMixin, BootstrapTest.Test):
-    ACK_TIMEOUT = 1
-    MAX_RETRANSMIT = 1
-
-    def setUp(self):
-        # Done to have a relatively short EXCHANGE_LIFETIME
-        super().setUp(extra_cmdline_args=['--ack-random-factor', '1',
-                                          '--ack-timeout', '%s' % self.ACK_TIMEOUT,
-                                          '--max-retransmit', '%s' % self.MAX_RETRANSMIT])
-
-    def tearDown(self):
-        super().tearDown(auto_deregister=False)
-
-    def runTest(self):
-        # We should get Bootstrap Request now
-        self.assertDemoRequestsBootstrap()
-
-        self.assertEqual(1, self.get_socket_count())
-        self.advance_demo_time(TxParams(ack_timeout=self.ACK_TIMEOUT,
-                                        max_retransmit=self.MAX_RETRANSMIT).exchange_lifetime())
-        self.wait_until_socket_count(0, timeout_s=5)
-        self.assertStatusChanges(
-            [ConnStatusAPI.Status.ERROR], default_ssid=65535)

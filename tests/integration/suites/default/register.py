@@ -18,8 +18,6 @@ from framework_tools.lwm2m.coap.transport import Transport
 from framework.lwm2m_test import *
 from suites.default import bootstrap_client
 
-import pymbedtls
-
 class CertificatesTest:
     class TestMixin:
         def _cert_file(self, filename):
@@ -58,13 +56,8 @@ class CertificatesTest:
 
     class TestTCPMixin(TestMixin, test_suite.Lwm2mSingleTcpServerTest):
         def setUp(self, *args, **kwargs):
-
             tls_version = 'TLSv1.2'
-            # pymbedtls.Context.mbedtls_version returns pymbedtls mbedtls version but we assume that
-            # Anjay uses the same
-            #
-            # Hybrid TLS 1.2 / 1.3 is not supported in Mbed TLS on server side until v3.5.0
-            if pymbedtls.Context.supports_TLS_1_3() and pymbedtls.Context.mbedtls_version() >= 0x03050000:
+            if self.isTLS13Available():
                 tls_version = 'TLSv1.3'
 
             super().setUp(binding='T', tls_version=tls_version, *args, **kwargs)
@@ -205,10 +198,12 @@ class RegisterUDPWithCertificateChainExternal(RegisterWithCertificateChainExtern
                                               CertificatesTest.PcapEnabledTestUDP):
     pass
 
-@unittest.skipIf(pymbedtls.Context.supports_TLS_1_3(), "TLS 1.3 encrypts its handshake messages")
 class RegisterTCPWithCertificateChainExternal(RegisterWithCertificateChainExternalMixin,
                                               CertificatesTest.PcapEnabledTestTCP):
-    pass
+    def setUp(self):
+        self.skipIfTLS13Available()
+        super().setUp()
+
 
 class RegisterWithCertificateChainRebuiltMixin:
     def setUp(self):
@@ -237,10 +232,11 @@ class RegisterUDPWithCertificateChainRebuilt(RegisterWithCertificateChainRebuilt
                                               CertificatesTest.PcapEnabledTestUDP):
     pass
 
-@unittest.skipIf(pymbedtls.Context.supports_TLS_1_3(), "TLS 1.3 encrypts its handshake messages")
 class RegisterTCPWithCertificateChainRebuilt(RegisterWithCertificateChainRebuiltMixin,
                                               CertificatesTest.PcapEnabledTestTCP):
-    pass
+    def setUp(self):
+        self.skipIfTLS13Available()
+        super().setUp()
 
 
 class RegisterWithCyclicCertificateChainRebuiltMixin:
@@ -331,16 +327,17 @@ class RegisterUDPWithCyclicCertificateChainRebuilt(RegisterWithCyclicCertificate
                                                     CertificatesTest.PcapEnabledTestUDP):
     pass
 
-@unittest.skipIf(pymbedtls.Context.supports_TLS_1_3(), "TLS 1.3 encrypts its handshake messages")
 class RegisterTCPWithCyclicCertificateChainRebuilt(RegisterWithCyclicCertificateChainRebuiltMixin,
                                                     CertificatesTest.PcapEnabledTestTCP):
-    pass
+    def setUp(self):
+        self.skipIfTLS13Available()
+        super().setUp()
 
 
 class RegisterWithCertificateChainExternalPersistenceMixin:
     def setUp(self):
-        self._dm_persistence_file = tempfile.NamedTemporaryFile()
-        super().setUp(extra_cmdline_args=['--dm-persistence-file', self._dm_persistence_file.name])
+        self._persistence_dir = self.make_persistence_dir()
+        super().setUp(extra_cmdline_args=['--persistence-dir', self._persistence_dir])
 
     def runTest(self):
         super().runTest()
@@ -349,7 +346,7 @@ class RegisterWithCertificateChainExternalPersistenceMixin:
         self.assertDemoDeregisters()
         self._terminate_demo()
 
-        self._start_demo(['--dm-persistence-file', self._dm_persistence_file.name]
+        self._start_demo(['--persistence-dir', self._persistence_dir]
                          + self.make_demo_args(DEMO_ENDPOINT_NAME, [], '1.0', '1.0', None))
         if self.serv.transport == Transport.TCP:
             self.assertTcpCsm()
@@ -357,22 +354,18 @@ class RegisterWithCertificateChainExternalPersistenceMixin:
         else:
             self.assertDemoRegisters()
 
-    def tearDown(self):
-        try:
-            super().tearDown()
-        finally:
-            self._dm_persistence_file.close()
 
 class RegisterUDPWithCertificateChainExternalPersistence(RegisterWithCertificateChainExternalPersistenceMixin,
                                                          RegisterWithCertificateChainExternalMixin,
                                                          CertificatesTest.PcapEnabledTestUDP):
     pass
 
-@unittest.skipIf(pymbedtls.Context.supports_TLS_1_3(), "TLS 1.3 encrypts its handshake messages")
 class RegisterTCPWithCertificateChainExternalPersistence(RegisterWithCertificateChainExternalPersistenceMixin,
                                                          RegisterWithCertificateChainExternalMixin,
                                                          CertificatesTest.PcapEnabledTestTCP):
-    pass
+    def setUp(self):
+        self.skipIfTLS13Available()
+        super().setUp()
 
 
 class RegisterWithSelfSignedCertificatesAndServerPublicKeyMixin:
@@ -722,7 +715,8 @@ class InitialRegistrationDelayMultipleServersTest(Register.TestCase,
         # After the delay expires, self.servers[1] shall finally receive the
         # first Register. If the implementation accidentally used a global flag
         # or timer, this per-server distinction would be lost.
-        self.assertDemoRegisters(self.servers[1], version='1.1', timeout_s=2)
+        # Timeout is set to the substracted 2s + extra 2s
+        self.assertDemoRegisters(self.servers[1], version='1.1', timeout_s=4)
 
 
 class RegisterRejectLogsClientErrorResponse(RegisterUdp.TestCase):

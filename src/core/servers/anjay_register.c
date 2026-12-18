@@ -497,9 +497,9 @@ setup_register_request_options(avs_coap_options_t *opts,
                                            ? NULL
                                            : binding_mode->data,
                                    lwm2m11_queue_mode, msisdn)))) {
-        anjay_log(ERROR, _("could not initialize request headers"));
+        return err;
     }
-    return err;
+    return AVS_OK;
 }
 
 static anjay_registration_result_t
@@ -508,9 +508,10 @@ check_register_response(anjay_server_info_t *server,
                         AVS_LIST(const anjay_string_t) *out_endpoint_path) {
     if (response->code != AVS_COAP_CODE_CREATED) {
         anjay_log(WARNING,
-                  _("server responded with ") "%s" _(" (expected ") "%s" _(")"),
+                  _("Register: server responded with ") "%s" _(
+                          " (expected ") "%s" _("), SSID: ") "%u",
                   AVS_COAP_CODE_STRING(response->code),
-                  AVS_COAP_CODE_STRING(AVS_COAP_CODE_CREATED));
+                  AVS_COAP_CODE_STRING(AVS_COAP_CODE_CREATED), server->ssid);
         assert(response->code != 0);
 
         if (server->anjay->server_communication_error_cb) {
@@ -576,6 +577,13 @@ handle_register_response(anjay_server_info_t *server,
                 server, move_endpoint_path, attempted_version,
                 should_use_queue_mode(server, attempted_version), move_params);
         assert(!*move_endpoint_path);
+
+        const anjay_registration_info_t *info = &server->registration_info;
+        anjay_log(INFO,
+                  _("registration parameters, SSID: ") "%u" _(
+                          ", lifetime: ") "%s" _(" s"),
+                  server->ssid,
+                  AVS_INT64_AS_STRING(info->last_update_params.lifetime_s));
     }
 
     if (result == ANJAY_REGISTRATION_ERROR_FALLBACK_REQUESTED) {
@@ -584,8 +592,10 @@ handle_register_response(anjay_server_info_t *server,
                 > server->anjay->lwm2m_version_config.minimum_version) {
             attempted_version = (anjay_lwm2m_version_t) (attempted_version - 1);
             anjay_log(WARNING,
-                      _("attempting to fall back to LwM2M version ") "%s",
-                      _anjay_lwm2m_version_as_string(attempted_version));
+                      _("attempting to fall back to LwM2M version ") "%s" _(
+                              ", SSID: ") "%u",
+                      _anjay_lwm2m_version_as_string(attempted_version),
+                      server->ssid);
             // NOTE: update_parameters format may differ slightly between
             // LwM2M versions, so we need to rebuild them
             update_parameters_cleanup(move_params);
@@ -641,8 +651,9 @@ receive_register_response(avs_coap_ctx_t *coap,
     case AVS_COAP_CLIENT_REQUEST_FAIL: {
         assert(avs_is_err(err));
         anjay_log(WARNING,
-                  _("failure while receiving Register response: ") "%s",
-                  AVS_COAP_STRERROR(err));
+                  _("could not receive Register response, SSID: ") "%u" _(
+                          ": ") "%s",
+                  _anjay_server_ssid(server), AVS_COAP_STRERROR(err));
         result = map_coap_error(err);
         break;
     }
@@ -711,6 +722,10 @@ static void send_register(anjay_server_info_t *server,
 #endif // ANJAY_WITH_LWM2M11
                                    move_params->lifetime_s,
                                    &move_params->binding_mode)))) {
+        anjay_log(ERROR,
+                  _("could not prepare Register options, SSID: ") "%u" _(
+                          ": ") "%s",
+                  _anjay_server_ssid(server), AVS_COAP_STRERROR(err));
         _anjay_server_on_updated_registration(
                 server, ANJAY_REGISTRATION_ERROR_OTHER, err);
         goto cleanup;
@@ -738,8 +753,8 @@ static void send_register(anjay_server_info_t *server,
                          &request, dm_payload_writer,
                          &server->registration_exchange_state,
                          receive_register_response, server)))) {
-        anjay_log(ERROR, _("could not send Register: ") "%s",
-                  AVS_COAP_STRERROR(err));
+        anjay_log(ERROR, _("could not send Register, SSID: ") "%u" _(": ") "%s",
+                  _anjay_server_ssid(server), AVS_COAP_STRERROR(err));
         _anjay_server_on_updated_registration(server, map_coap_error(err), err);
     } else {
         anjay_log(INFO, _("Register sent"));
@@ -766,7 +781,10 @@ static void register_with_version(anjay_server_info_t *server,
         .conn_type = ANJAY_CONNECTION_PRIMARY
     };
     if (!_anjay_connection_get_online_socket(connection)) {
-        anjay_log(ERROR, _("server connection is not online"));
+        anjay_log(ERROR,
+                  _("could not send Register, SSID: ") "%u" _(
+                          ": server connection is not online"),
+                  _anjay_server_ssid(server));
         _anjay_server_on_updated_registration(
                 server, ANJAY_REGISTRATION_ERROR_OTHER, avs_errno(AVS_EBADF));
     } else {
@@ -870,9 +888,10 @@ check_update_response(const anjay_server_info_t *server,
          * response. However, as we don't do retransmissions, degenerating
          * to Register seems the best thing we can do. */
         anjay_log(WARNING,
-                  _("Update rejected: ") "%s" _(" (expected ") "%s" _(")"),
+                  _("Update rejected: ") "%s" _(" (expected ") "%s" _(
+                          "), SSID: ") "%u",
                   AVS_COAP_CODE_STRING(response->code),
-                  AVS_COAP_CODE_STRING(AVS_COAP_CODE_CHANGED));
+                  AVS_COAP_CODE_STRING(AVS_COAP_CODE_CHANGED), server->ssid);
         assert(response->code != 0);
 
         if (server->anjay->server_communication_error_cb) {
@@ -924,16 +943,21 @@ on_registration_update_result(anjay_server_info_t *server,
 #if defined(ANJAY_WITH_COMMUNICATION_TIMESTAMP_API)
         server->registration_info.last_registration_time = avs_time_real_now();
 #endif // defined(ANJAY_WITH_COMMUNICATION_TIMESTAMP_API)
+        const int64_t lifetime_s =
+                server->registration_info.last_update_params.lifetime_s;
+        anjay_log(INFO,
+                  _("registration update parameters, SSID: ") "%u" _(
+                          ", lifetime: ") "%s" _(" s"),
+                  server->ssid, AVS_INT64_AS_STRING(lifetime_s));
         _anjay_server_on_updated_registration(server, result, err);
         break;
     }
 
     default:
-        anjay_log(
-                ERROR,
-                _("could not send registration update for SSID==") "%" PRIu16 _(
-                        ": ") "%d",
-                server->ssid, (int) result);
+        anjay_log(ERROR,
+                  _("registration update failed for SSID==") "%" PRIu16 _(
+                          ": ") "%d",
+                  server->ssid, (int) result);
 
         update_parameters_cleanup(move_params);
         _anjay_server_on_updated_registration(server, result, err);
@@ -977,8 +1001,10 @@ receive_update_response(avs_coap_ctx_t *coap,
 
     case AVS_COAP_CLIENT_REQUEST_FAIL: {
         assert(avs_is_err(err));
-        anjay_log(WARNING, _("failure while receiving Update response: ") "%s",
-                  AVS_COAP_STRERROR(err));
+        anjay_log(WARNING,
+                  _("could not receive Update response, SSID: ") "%u" _(
+                          ": ") "%s",
+                  _anjay_server_ssid(server), AVS_COAP_STRERROR(err));
         result = map_coap_error(err);
         break;
     }
@@ -1015,7 +1041,10 @@ static void send_update(anjay_server_info_t *server,
                                    old_info->endpoint_path,
                                    &old_info->last_update_params, move_params,
                                    &dm_changed_since_last_update)))) {
-        anjay_log(ERROR, _("could not setup update request"));
+        anjay_log(ERROR,
+                  _("could not prepare Update options, SSID: ") "%u" _(
+                          ": ") "%s",
+                  _anjay_server_ssid(server), AVS_COAP_STRERROR(err));
         on_registration_update_result(server, move_params,
                                       ANJAY_REGISTRATION_ERROR_OTHER, err);
         goto end;
@@ -1047,8 +1076,8 @@ static void send_update(anjay_server_info_t *server,
                         &server->registration_exchange_state,
                         receive_update_response,
                         &server->registration_exchange_state)))) {
-        anjay_log(ERROR, _("could not send Update: ") "%s",
-                  AVS_COAP_STRERROR(err));
+        anjay_log(ERROR, _("could not send Update, SSID: ") "%u" _(": ") "%s",
+                  _anjay_server_ssid(server), AVS_COAP_STRERROR(err));
         on_registration_update_result(server, move_params, map_coap_error(err),
                                       err);
     } else {
@@ -1081,7 +1110,10 @@ static void update_registration(anjay_server_info_t *server,
         .conn_type = ANJAY_CONNECTION_PRIMARY
     };
     if (!_anjay_connection_get_online_socket(connection)) {
-        anjay_log(ERROR, _("server connection is not online"));
+        anjay_log(ERROR,
+                  _("could not send Update, SSID: ") "%u" _(
+                          ": server connection is not online"),
+                  _anjay_server_ssid(server));
         on_registration_update_result(server, move_params,
                                       ANJAY_REGISTRATION_ERROR_OTHER,
                                       avs_errno(AVS_EBADF));

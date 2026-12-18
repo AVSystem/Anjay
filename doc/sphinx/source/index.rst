@@ -11,10 +11,9 @@ Welcome to Anjay LwM2M library documentation!
 
 .. attention::
 
-   With release of Anjay 3.0, the `library's license terms have changed
+   With release of Anjay 3.16.0, the `library's license terms have changed
    <https://github.com/AVSystem/Anjay/blob/master/LICENSE>`_. Please make sure
-   that you have reviewed it before updating to the new major release. Previous
-   versions of Anjay remain with the old, Apache 2.0 license.
+   that you have reviewed it before updating to the new release.
 
 Contents:
 

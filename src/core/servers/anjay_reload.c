@@ -153,7 +153,8 @@ static void reload_servers_sched_job(avs_sched_t *sched, const void *unused) {
             anjay_log(INFO, _("servers reloaded"));
         } else {
             anjay_log(WARNING,
-                      _("Security object not present, no servers to create"));
+                      _("Server object not present, no management servers to "
+                        "create"));
         }
         _anjay_observe_gc(anjay);
     }

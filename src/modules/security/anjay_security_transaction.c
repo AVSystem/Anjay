@@ -58,6 +58,10 @@ static bool uri_protocol_matching(anjay_security_mode_t security_mode,
     return is_secure_uri == needs_secure_uri;
 }
 
+static bool sec_key_or_data_present(const sec_key_or_data_t *value) {
+    return value->type != SEC_KEY_AS_DATA || value->value.data.size;
+}
+
 static bool
 sec_key_or_data_valid(const sec_key_or_data_t *value,
                       const avs_crypto_security_info_tag_t *expected_tag) {
@@ -65,14 +69,12 @@ sec_key_or_data_valid(const sec_key_or_data_t *value,
     switch (value->type) {
     case SEC_KEY_AS_DATA:
         return value->value.data.data;
-#    if defined(ANJAY_WITH_SECURITY_STRUCTURED)
+#    ifdef ANJAY_WITH_SECURITY_STRUCTURED
     case SEC_KEY_AS_KEY_EXTERNAL:
-    case SEC_KEY_AS_KEY_OWNED:
         return expected_tag
                && value->value.key.info.source != AVS_CRYPTO_DATA_SOURCE_EMPTY
                && value->value.key.info.type == *expected_tag;
-#    endif /* defined(ANJAY_WITH_SECURITY_STRUCTURED) || \
-              defined(ANJAY_WITH_MODULE_SECURITY_ENGINE_SUPPORT) */
+#    endif // ANJAY_WITH_SECURITY_STRUCTURED
     default:
         AVS_UNREACHABLE("invalid value of sec_key_or_data_type_t");
         return false;
@@ -119,20 +121,30 @@ static int validate_instance(sec_instance_t *it) {
                 it->server_uri);
         return -1;
     }
-    if (it->security_mode != ANJAY_SECURITY_NOSEC
-            && it->security_mode != ANJAY_SECURITY_EST) {
-        if (!sec_key_or_data_valid(
-                    &it->public_cert_or_psk_identity,
-                    &(const avs_crypto_security_info_tag_t) {
-                            it->security_mode == ANJAY_SECURITY_PSK
-                                    ? AVS_CRYPTO_SECURITY_INFO_PSK_IDENTITY
-                                    : AVS_CRYPTO_SECURITY_INFO_CERTIFICATE_CHAIN })
-                || !sec_key_or_data_valid(
-                           &it->private_cert_or_psk_key,
-                           &(const avs_crypto_security_info_tag_t) {
-                                   it->security_mode == ANJAY_SECURITY_PSK
-                                           ? AVS_CRYPTO_SECURITY_INFO_PSK_KEY
-                                           : AVS_CRYPTO_SECURITY_INFO_PRIVATE_KEY })) {
+    if (it->security_mode == ANJAY_SECURITY_NOSEC) {
+        // NoSec ignores resources 3, 4 and 5. Clear their values before further
+        // processing.
+        _anjay_sec_key_or_data_cleanup(&it->public_cert_or_psk_identity);
+        _anjay_raw_buffer_clear(&it->server_public_key);
+        _anjay_sec_key_or_data_cleanup(&it->private_cert_or_psk_key);
+    } else {
+        // EST allows missing credentials. Validate each credential if present.
+        if (((it->security_mode != ANJAY_SECURITY_EST
+              || sec_key_or_data_present(&it->public_cert_or_psk_identity))
+             && !sec_key_or_data_valid(
+                        &it->public_cert_or_psk_identity,
+                        &(const avs_crypto_security_info_tag_t) {
+                                it->security_mode == ANJAY_SECURITY_PSK
+                                        ? AVS_CRYPTO_SECURITY_INFO_PSK_IDENTITY
+                                        : AVS_CRYPTO_SECURITY_INFO_CERTIFICATE_CHAIN }))
+                || ((it->security_mode != ANJAY_SECURITY_EST
+                     || sec_key_or_data_present(&it->private_cert_or_psk_key))
+                    && !sec_key_or_data_valid(
+                               &it->private_cert_or_psk_key,
+                               &(const avs_crypto_security_info_tag_t) {
+                                       it->security_mode == ANJAY_SECURITY_PSK
+                                               ? AVS_CRYPTO_SECURITY_INFO_PSK_KEY
+                                               : AVS_CRYPTO_SECURITY_INFO_PRIVATE_KEY }))) {
             LOG_VALIDATION_FAILED(it,
                                   "security credentials not fully configured");
             return -1;
@@ -232,7 +244,8 @@ int _anjay_sec_transaction_begin_impl(sec_repr_t *repr) {
 
 int _anjay_sec_transaction_commit_impl(sec_repr_t *repr) {
     assert(repr->in_transaction);
-    _anjay_sec_destroy_instances(&repr->saved_instances, true);
+    // Keep the working references. Release only the saved RAM state.
+    _anjay_sec_destroy_instances(&repr->saved_instances);
     repr->in_transaction = false;
     return 0;
 }
@@ -245,7 +258,8 @@ int _anjay_sec_transaction_validate_impl(anjay_unlocked_t *anjay,
 
 int _anjay_sec_transaction_rollback_impl(sec_repr_t *repr) {
     assert(repr->in_transaction);
-    _anjay_sec_destroy_instances(&repr->instances, true);
+    // Release the working RAM state, then restore the saved references.
+    _anjay_sec_destroy_instances(&repr->instances);
     repr->instances = repr->saved_instances;
     repr->saved_instances = NULL;
     repr->modified_since_persist = repr->saved_modified_since_persist;

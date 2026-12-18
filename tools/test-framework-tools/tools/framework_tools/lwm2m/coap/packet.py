@@ -63,6 +63,8 @@ class SequentialMsgIdGenerator:
 
 _ID_GENERATOR = SequentialMsgIdGenerator(0x1337)
 
+def get_next_msg_id():
+    return next(_ID_GENERATOR)
 
 class RandomTokenGenerator:
     def __next__(self):

@@ -265,6 +265,8 @@ static int event_loop_run_with_error_handling(anjay_t *anjay_locked,
 
             if (enable_error_handling) {
                 if (anjay_all_connections_failed(anjay_locked)) {
+                    // Reactivation touches unlocked server state under this
+                    // mutex.
                     ANJAY_MUTEX_LOCK(anjay, anjay_locked);
                     (void) _anjay_schedule_reactivate_all_given_up(anjay);
                     ANJAY_MUTEX_UNLOCK(anjay_locked);

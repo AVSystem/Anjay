@@ -58,6 +58,8 @@ class SSLErrorCategory(enum.IntEnum):
 
 class SSLErrorAPITest():
     class SSLErrorAPISingleServerTest(test_suite.Lwm2mSingleServerTest):
+        EXPECTED_ERROR_CATEGORY = SSLErrorCategory.SSL_LIB_ERROR
+
         SSL_ERROR_REGEX = re.compile(
         rb'SSL error from server with SSID=(\d+): category=(\d+), code=(\d+)\n')
 
@@ -91,6 +93,9 @@ class SSLErrorAPITest():
                  *args, **kwargs):
             self.skipIfFeatureStatus('ANJAY_WITH_SSL_ERROR_API = OFF',
                                     'SSL error API disabled')
+            if self.EXPECTED_ERROR_CATEGORY != SSLErrorCategory.SSL_ALERT:
+                self.skipIfFeatureStatus('AVS_COMMONS_WITH_MBEDTLS = OFF',
+                                         'Requires Mbed TLS library error codes')
 
             extra_cmdline_args = []
             extra_cmdline_args += ['--certificate-usage', '3']
@@ -148,6 +153,8 @@ class SSLErrorOnRegisterWithMismatchedServerPublicKey(SSLErrorAPITest.SSLErrorAP
 
 
 class SSLErrorOnRegisterWithMismatchedClientPublicKey(SSLErrorAPITest.SSLErrorAPISingleServerTest):
+    EXPECTED_ERROR_CATEGORY = SSLErrorCategory.SSL_ALERT
+
     def setUp(self):
         super().setUp(server_crt_file='self-signed/server.crt',
                       server_key_file='self-signed/server.key',
@@ -194,6 +201,8 @@ class SSLErrorOnRegisterWithWrongServerKey(SSLErrorAPITest.SSLErrorAPISingleServ
 
 
 class SSLErrorOnRegisterWithWrongClientKeyAndCert(SSLErrorAPITest.SSLErrorAPISingleServerTest):
+    EXPECTED_ERROR_CATEGORY = SSLErrorCategory.SSL_ALERT
+
     def setUp(self):
         super().setUp(server_crt_file='self-signed/server.crt',
                       server_key_file='self-signed/server.key',
@@ -203,7 +212,6 @@ class SSLErrorOnRegisterWithWrongClientKeyAndCert(SSLErrorAPITest.SSLErrorAPISin
                       server_crt_on_client_file='self-signed/server.crt.der')
 
     def runTest(self):
-        # MBEDTLS_ERR_ECP_BAD_INPUT_DATA
         super().runTest([(SSLErrorCategory.SSL_ALERT,
                           SSLAlertDescription.UNKNOWN_CA)])
 

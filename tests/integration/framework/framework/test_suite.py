@@ -15,6 +15,7 @@ import os
 import re
 import shutil
 import subprocess
+import tempfile
 import threading
 import unittest
 from typing import TypeVar
@@ -416,6 +417,22 @@ class Lwm2mTest(unittest.TestCase, Lwm2mAsserts):
     def tearDown(self, *args, **kwargs):
         self.teardown_demo_with_servers(*args, **kwargs)
 
+    def make_persistence_dir(self):
+        storage = tempfile.TemporaryDirectory()
+        self.addCleanup(storage.cleanup)
+        return storage.name
+
+    def read_persistence_snapshots(self, directory):
+        snapshots = {}
+        for filename in ('state-a', 'state-b'):
+            path = os.path.join(directory, filename)
+            try:
+                with open(path, 'rb') as snapshot:
+                    snapshots[path] = snapshot.read()
+            except FileNotFoundError:
+                pass
+        return snapshots
+
     def set_config(self, config):
         self.config = config
 
@@ -579,6 +596,22 @@ class Lwm2mTest(unittest.TestCase, Lwm2mAsserts):
     def isFeatureEnabled(self, feature):
         output = self._get_demo_config_log()
         return f'{feature} = ON' in output
+
+    def isTLS13Available(self):
+        output = self._get_demo_config_log()
+        return f'TLS 1.3 is available' in output
+
+    def skipIfConnectionIDUnavailable(self):
+        import unittest
+
+        if f'Connection ID is unavailable' in self._get_demo_config_log():
+            raise unittest.SkipTest("connection_id support is unavailable in Anjay's crypto backend")
+
+    def skipIfTLS13Available(self):
+        import unittest
+
+        if f'TLS 1.3 is available' in self._get_demo_config_log():
+            raise unittest.SkipTest("TLS 1.3 encrypts its handshake messages")
 
     def skipIfFeatureStatus(self, log, message):
         import unittest

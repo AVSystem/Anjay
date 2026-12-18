@@ -57,6 +57,17 @@ static const anjay_server_instance_t instance2 = {
     .notification_storing = false
 };
 
+AVS_UNIT_TEST(server_object_api, purge_without_instances) {
+    anjay_t *anjay = anjay_new(&CONFIG);
+    AVS_UNIT_ASSERT_NOT_NULL(anjay);
+    // Both an absent object and an installed empty object are successful
+    // no-ops.
+    AVS_UNIT_ASSERT_SUCCESS(anjay_server_object_purge(anjay));
+    AVS_UNIT_ASSERT_SUCCESS(anjay_server_object_install(anjay));
+    AVS_UNIT_ASSERT_SUCCESS(anjay_server_object_purge(anjay));
+    anjay_delete(anjay);
+}
+
 AVS_UNIT_TEST(server_object_api, add_instances_with_duplicated_ids) {
     SCOPED_SERVER_TEST_ENV(env);
     anjay_iid_t iid = 1;
@@ -88,6 +99,35 @@ AVS_UNIT_TEST(server_object_api, set_lifetime) {
             anjay_server_object_add_instance(env->anjay, &instance1, &iid));
     AVS_UNIT_ASSERT_SUCCESS(
             anjay_server_object_set_lifetime(env->anjay, iid, 1234));
+}
+
+AVS_UNIT_TEST(server_object_api, writes_during_transaction) {
+    SCOPED_SERVER_TEST_ENV(env);
+
+    server_repr_t *repr;
+    anjay_iid_t iid = 1;
+    AVS_UNIT_ASSERT_SUCCESS(
+            anjay_server_object_add_instance(env->anjay, &instance1, &iid));
+    ANJAY_MUTEX_LOCK(anjay, env->anjay);
+    repr = _anjay_serv_get(*_anjay_dm_find_object_by_oid(_anjay_get_dm(anjay),
+                                                         ANJAY_DM_OID_SERVER));
+    AVS_UNIT_ASSERT_SUCCESS(_anjay_dm_transaction_begin(anjay));
+    ANJAY_MUTEX_UNLOCK(env->anjay);
+
+    // Public writes cannot join the outer transaction opened by Bootstrap.
+    anjay_iid_t second_iid = 2;
+    AVS_UNIT_ASSERT_FAILED(anjay_server_object_add_instance(
+            env->anjay, &instance2, &second_iid));
+    AVS_UNIT_ASSERT_FAILED(
+            anjay_server_object_set_lifetime(env->anjay, iid, 1234));
+    AVS_UNIT_ASSERT_FAILED(anjay_server_object_purge(env->anjay));
+    ANJAY_MUTEX_LOCK(anjay, env->anjay);
+    AVS_UNIT_ASSERT_TRUE(_anjay_dm_transaction_in_progress(anjay));
+    AVS_UNIT_ASSERT_NULL(find_instance(repr, second_iid));
+    AVS_UNIT_ASSERT_EQUAL(find_instance(repr, iid)->lifetime,
+                          instance1.lifetime);
+    AVS_UNIT_ASSERT_FAILED(_anjay_dm_transaction_finish(anjay, -1));
+    ANJAY_MUTEX_UNLOCK(env->anjay);
 }
 
 AVS_UNIT_TEST(server_object_api, set_lifetime_zero) {

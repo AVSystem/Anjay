@@ -52,17 +52,7 @@ def discover_test_suites(test_config):
             # Fake pymbedtls module so that "runtest.py -l" works without making pymbedtls target
             class FakePymbedtlsModule:
                 class Context:
-                    @staticmethod
-                    def supports_connection_id():
-                        return False
-                    
-                    @staticmethod
-                    def supports_TLS_1_3():
-                        return False
-                    
-                    @staticmethod
-                    def mbedtls_version():
-                        return 0x01000000
+                    pass
 
             sys.modules['pymbedtls'] = FakePymbedtlsModule
 

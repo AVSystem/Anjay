@@ -129,12 +129,11 @@ restore_instances(anjay_unlocked_t *anjay,
     return AVS_OK;
 }
 
-static avs_error_t
-restore(anjay_unlocked_t *anjay, access_control_t *ac, avs_stream_t *in) {
-    avs_persistence_context_t restore_ctx =
-            avs_persistence_restore_context_create(in);
+static avs_error_t restore(anjay_unlocked_t *anjay,
+                           access_control_t *ac,
+                           avs_persistence_context_t *restore_ctx) {
     access_control_state_t state = { NULL, false };
-    avs_error_t err = restore_instances(anjay, &state.instances, &restore_ctx);
+    avs_error_t err = restore_instances(anjay, &state.instances, restore_ctx);
     if (avs_is_err(err)) {
         _anjay_access_control_clear_state(&state);
         return err;
@@ -147,57 +146,76 @@ restore(anjay_unlocked_t *anjay, access_control_t *ac, avs_stream_t *in) {
 
 static const char MAGIC[] = { 'A', 'C', 'O', '\1' };
 
-avs_error_t anjay_access_control_persist(anjay_t *anjay_locked,
-                                         avs_stream_t *out) {
-    avs_error_t err = avs_errno(AVS_EINVAL);
-    ANJAY_MUTEX_LOCK(anjay, anjay_locked);
+avs_error_t
+_anjay_access_control_persist(anjay_unlocked_t *anjay,
+                              avs_persistence_context_t *persist_ctx) {
+    avs_error_t err;
     access_control_t *ac = _anjay_access_control_get(anjay);
     if (!ac) {
         ac_log(ERROR, _("Access Control not installed in this Anjay object"));
         err = avs_errno(AVS_EBADF);
-    } else if (avs_is_ok((err = avs_stream_write(out, MAGIC, sizeof(MAGIC))))) {
-        avs_persistence_context_t ctx =
-                avs_persistence_store_context_create(out);
-        AVS_LIST(access_control_instance_t) *list_ptr =
-                ac->in_transaction ? &ac->saved_state.instances
-                                   : &ac->current.instances;
-        err = avs_persistence_list(&ctx, (AVS_LIST(void) *) list_ptr,
+    } else if (avs_is_ok((err = avs_persistence_bytes(persist_ctx,
+                                                      (void *) (intptr_t) MAGIC,
+                                                      sizeof(MAGIC))))) {
+        AVS_LIST(access_control_instance_t) *list_ptr = &ac->current.instances;
+        err = avs_persistence_list(persist_ctx, (AVS_LIST(void) *) list_ptr,
                                    sizeof(**list_ptr), persist_instance, NULL,
                                    NULL);
-        if (avs_is_ok(err)) {
-            ac_log(INFO, _("Access Control state persisted"));
-            _anjay_access_control_clear_modified(ac);
-        }
     }
-    ANJAY_MUTEX_UNLOCK(anjay_locked);
     return err;
 }
 
-avs_error_t anjay_access_control_restore(anjay_t *anjay_locked,
-                                         avs_stream_t *in) {
-    avs_error_t err = avs_errno(AVS_EINVAL);
-    ANJAY_MUTEX_LOCK(anjay, anjay_locked);
-    err = avs_errno(AVS_EBADF);
+void _anjay_access_control_mark_persisted(anjay_unlocked_t *anjay) {
+    access_control_t *ac = _anjay_access_control_get(anjay);
+    if (ac) {
+        _anjay_access_control_clear_modified(ac);
+        ac_log(TRACE, _("Access Control state persisted"));
+    }
+}
+
+avs_error_t
+_anjay_access_control_restore(anjay_unlocked_t *anjay,
+                              avs_persistence_context_t *restore_ctx) {
+    avs_error_t err = avs_errno(AVS_EBADF);
     char magic_header[sizeof(MAGIC)];
     access_control_t *ac = _anjay_access_control_get(anjay);
     if (!ac) {
         ac_log(ERROR, _("Access Control not installed in this Anjay object"));
-    } else if (ac->in_transaction) {
-        ac_log(ERROR, _("Cannot restore Access Control state while the object "
-                        "is in transaction"));
-    } else if (avs_is_err((err = avs_stream_read_reliably(
-                                   in, magic_header, sizeof(magic_header))))) {
+    } else if (avs_is_err(
+                       (err = avs_persistence_bytes(restore_ctx, magic_header,
+                                                    sizeof(magic_header))))) {
         ac_log(WARNING, _("magic constant not found"));
     } else if (memcmp(magic_header, MAGIC, sizeof(MAGIC))) {
         ac_log(WARNING, _("header magic constant mismatch"));
         err = avs_errno(AVS_EBADMSG);
-    } else if (avs_is_ok((err = restore(anjay, ac, in)))) {
+    } else if (avs_is_ok((err = restore(anjay, ac, restore_ctx)))) {
         _anjay_access_control_clear_modified(ac);
+        ac->needs_validation = ac->in_transaction;
         ac_log(INFO, _("Access Control state restored"));
+    }
+    return err;
+}
+
+#        ifdef ANJAY_WITH_RESTORE_LEGACY_STATE_API
+avs_error_t anjay_access_control_restore_legacy(anjay_t *anjay_locked,
+                                                avs_stream_t *in) {
+    assert(in);
+    avs_persistence_context_t restore_ctx =
+            avs_persistence_restore_context_create(in);
+    avs_error_t err = avs_errno(AVS_EINVAL);
+    ANJAY_MUTEX_LOCK(anjay, anjay_locked);
+    access_control_t *ac = _anjay_access_control_get(anjay);
+    if (ac && ac->in_transaction) {
+        ac_log(ERROR, _("Cannot restore Access Control state while the object "
+                        "is in transaction"));
+        err = avs_errno(AVS_EBADF);
+    } else {
+        err = _anjay_access_control_restore(anjay, &restore_ctx);
     }
     ANJAY_MUTEX_UNLOCK(anjay_locked);
     return err;
 }
+#        endif // ANJAY_WITH_RESTORE_LEGACY_STATE_API
 
 #        ifdef ANJAY_TEST
 #            include "tests/modules/access_control/persistence.c"
@@ -205,19 +223,24 @@ avs_error_t anjay_access_control_restore(anjay_t *anjay_locked,
 
 #    else // AVS_COMMONS_WITH_AVS_PERSISTENCE
 
-avs_error_t anjay_access_control_persist(anjay_t *anjay, avs_stream_t *out) {
+avs_error_t
+_anjay_access_control_restore(anjay_unlocked_t *anjay,
+                              avs_persistence_context_t *restore_ctx) {
     (void) anjay;
-    (void) out;
+    (void) restore_ctx;
     ac_log(ERROR, _("Persistence not compiled in"));
     return avs_errno(AVS_ENOTSUP);
 }
 
-avs_error_t anjay_access_control_restore(anjay_t *anjay, avs_stream_t *in) {
+#        ifdef ANJAY_WITH_RESTORE_LEGACY_STATE_API
+avs_error_t anjay_access_control_restore_legacy(anjay_t *anjay,
+                                                avs_stream_t *in) {
     (void) anjay;
     (void) in;
     ac_log(ERROR, _("Persistence not compiled in"));
     return avs_errno(AVS_ENOTSUP);
 }
+#        endif // ANJAY_WITH_RESTORE_LEGACY_STATE_API
 
 #    endif // AVS_COMMONS_WITH_AVS_PERSISTENCE
 

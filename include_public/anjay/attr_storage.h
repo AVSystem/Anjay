@@ -48,44 +48,37 @@ extern "C" {
  */
 
 /**
- * Checks whether the attribute storage has been modified since last successful
- * call to @ref anjay_attr_storage_persist or @ref anjay_attr_storage_restore.
- */
-bool anjay_attr_storage_is_modified(anjay_t *anjay);
-
-/**
  * Removes all attributes from all entities, leaving the Attribute Storage in an
  * empty state.
  *
  * @param anjay Anjay instance.
- */
-void anjay_attr_storage_purge(anjay_t *anjay);
-
-/**
- * Dumps all set attributes to the @p out_stream.
  *
- * @param anjay         Anjay instance.
- * @param out_stream    Stream to write to.
- * @returns AVS_OK in case of success, or an error code.
+ * @returns 0 if the attributes were purged or the storage is already empty;
+ * a negative value if a transaction is active or scheduling persistence fails.
  */
-avs_error_t anjay_attr_storage_persist(anjay_t *anjay,
-                                       avs_stream_t *out_stream);
+int anjay_attr_storage_purge(anjay_t *anjay);
 
+#ifdef ANJAY_WITH_RESTORE_LEGACY_STATE_API
 /**
  * Attempts to restore attribute storage from specified @p in_stream.
  *
- * Note: before attempting restoration, the Attribute Storage is cleared, so no
- * previously set attributes will be retained. In particular, if restore fails,
- * then the Attribute Storage will be completely cleared and
- * @ref anjay_attr_storage_is_modified will return <c>true</c>.
+ * If reading the saved state fails, the previous attributes remain unchanged.
+ * After commit, this function schedules cleanup of attributes for objects,
+ * instances, and resources that do not exist. If scheduling fails, this
+ * function returns an error but keeps the restored attributes.
+ *
+ * Use this function in the @ref anjay_restore_legacy_state_cb_t callback to
+ * read this module's state from legacy persistence data. If several modules
+ * share one stream, restore them in the order in which their data was
+ * originally stored.
  *
  * @param anjay     Anjay instance.
  * @param in_stream Stream to read from.
  * @returns AVS_OK in case of success, or an error code.
- *
- * NOTE: if restorations fails, then the Attribute Storage will be untouched.
  */
-avs_error_t anjay_attr_storage_restore(anjay_t *anjay, avs_stream_t *in_stream);
+avs_error_t anjay_attr_storage_restore_legacy(anjay_t *anjay,
+                                              avs_stream_t *in_stream);
+#endif // ANJAY_WITH_RESTORE_LEGACY_STATE_API
 
 /**
  * Sets Object level attributes for the specified @p ssid.

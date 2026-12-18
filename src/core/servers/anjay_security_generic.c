@@ -334,8 +334,6 @@ static avs_error_t init_cert_security(anjay_unlocked_t *anjay,
                         trust_store->crls);
         certificate_info.rebuild_client_cert_chain =
                 anjay->rebuild_client_cert_chain;
-        if (trust_store != &anjay->initial_trust_store) {
-        }
     }
     if (dane_tlsa_record.certificate_usage == AVS_NET_SOCKET_DANE_CA_CONSTRAINT
             || dane_tlsa_record.certificate_usage

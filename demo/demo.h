@@ -54,13 +54,18 @@ struct anjay_demo_struct {
     AVS_LIST(anjay_demo_allocated_buffer_t) allocated_buffers;
     server_connection_args_t *connection_args;
 #ifdef AVS_COMMONS_STREAM_WITH_FILE
-#    ifdef ANJAY_WITH_ATTR_STORAGE
-    const char *attr_storage_file;
-#    endif // ANJAY_WITH_ATTR_STORAGE
+#    if defined(ANJAY_WITH_ATTR_STORAGE) \
+            && defined(ANJAY_WITH_RESTORE_LEGACY_STATE_API)
+    const char *legacy_attr_storage_file;
+#    endif // defined(ANJAY_WITH_ATTR_STORAGE) &&
+           // defined(ANJAY_WITH_RESTORE_LEGACY_STATE_API)
 #    ifdef AVS_COMMONS_WITH_AVS_PERSISTENCE
-    const char *dm_persistence_file;
-#    endif // AVS_COMMONS_WITH_AVS_PERSISTENCE
-#endif     // AVS_COMMONS_STREAM_WITH_FILE
+    const char *persistence_dir;
+#        ifdef ANJAY_WITH_RESTORE_LEGACY_STATE_API
+    const char *legacy_dm_persistence_file;
+#        endif // ANJAY_WITH_RESTORE_LEGACY_STATE_API
+#    endif     // AVS_COMMONS_WITH_AVS_PERSISTENCE
+#endif         // AVS_COMMONS_STREAM_WITH_FILE
 
     avs_sched_handle_t notify_time_dependent_job;
 #ifdef ANJAY_WITH_MODULE_FW_UPDATE
@@ -87,6 +92,8 @@ struct anjay_demo_struct {
     // for testing purposes only: causes a Registration Update to be scheduled
     // immediately before calling anjay_delete
     bool schedule_update_on_exit;
+
+    bool event_loop_with_error_handling;
 };
 
 const anjay_dm_object_def_t **demo_find_object(anjay_demo_t *demo,

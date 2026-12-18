@@ -1,0 +1,63 @@
+# Copyright 2017-2026 AVSystem <avsystem@avsystem.com>
+# AVSystem Anjay LwM2M SDK
+# All rights reserved.
+#
+# Licensed under AVSystem Anjay LwM2M Client SDK - Non-Commercial License.
+# See the attached LICENSE file for details.
+
+name: Question
+description: Ask a question about using or integrating Anjay
+title: "[QUESTION] "
+labels: ["question"]
+assignees: []
+
+body:
+  - type: textarea
+    id: question
+    attributes:
+      label: Question
+      description: What would you like to know about Anjay?
+    validations:
+      required: true
+
+  - type: textarea
+    id: context
+    attributes:
+      label: Context and use case
+      description: Describe what you are trying to achieve and any relevant requirements or constraints.
+    validations:
+      required: true
+
+  - type: textarea
+    id: attempted-solutions
+    attributes:
+      label: What have you tried?
+      description: Describe any approaches you have tried and link to relevant documentation or examples.
+    validations:
+      required: false
+
+  - type: input
+    id: anjay-version
+    attributes:
+      label: Anjay version
+      description: Provide the relevant Anjay version or commit hash, if applicable.
+    validations:
+      required: false
+
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      description: If relevant, describe your device, operating system, integration layer and LwM2M server.
+    validations:
+      required: false
+
+  - type: textarea
+    id: additional-context
+    attributes:
+      label: Additional context
+      description: |
+        Add any code snippets, logs or related links that help explain your question.
+        Remove credentials, private keys, PSKs, tokens and other sensitive information before submitting.
+    validations:
+      required: false

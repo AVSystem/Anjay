@@ -8,7 +8,7 @@
 # See the attached LICENSE file for details.
 
 import socket
-import unittest
+import unittest.mock
 
 from framework.lwm2m_test import *
 from suites.default.retransmissions import RetransmissionTest
@@ -163,3 +163,145 @@ class InputBufferSizeTooSmallToHoldRegisterResponse(RetransmissionTest.TestMixin
         req = self.bootstrap_server.recv(timeout_s=self.last_retransmission_timeout() + 5)
         self.assertIsInstance(req, Lwm2mRequestBootstrap)
         self.bootstrap_server.send(Lwm2mChanged.matching(req)())
+
+
+class DtlsRecordBufferTest:
+    class Base(BufferSizeTest.Base):
+        def setUp(self, **kwargs):
+            super().setUp(psk_identity=b'identity', psk_key=b'secret', **kwargs)
+
+        def _128_bytes_request(self):
+            request = Lwm2mWrite(
+                ResPath.Test[1].ResBytesSize,
+                options=[coap.Option.URI_QUERY('lt=0.' + '0' * 83),
+                         coap.Option.URI_QUERY('gt=9.0'),
+                         coap.Option.URI_QUERY('st=1.0')],
+                content=b'3', format=None,
+                token=b'record01').fill_placeholders()
+            self.assertEqual(len(request.serialize()), 128)
+            return request
+
+        def _send_records(self, *requests, alert=None):
+            # Collect encrypted DTLS records, then send them in one datagram.
+            # Use mock socket to capture DTLS records created by pymbedtls.
+            tls_socket = self.serv.socket
+            raw_socket = tls_socket.py_socket
+            records = []
+            tls_socket.py_socket = unittest.mock.Mock(
+                wraps=raw_socket, sendall=lambda data: records.append(bytes(data)))
+            try:
+                for request in requests:
+                    self.serv.send(request)
+                if alert is not None:
+                    tls_socket.send_alert(*alert)
+            finally:
+                tls_socket.py_socket = raw_socket
+            self.assertEqual(len(records), len(requests) + (alert is not None))
+            for record in records:
+                self.assertTrue(record, 'Expected a nonempty DTLS record')
+                # RFC 9147 allows for DTLS 1.3 records to omit the length field
+                # if it is the last record in a datagram. Check the L bit in
+                # the header to determine if the length is present.
+                #
+                #  0 1 2 3 4 5 6 7
+                # +-+-+-+-+-+-+-+-+
+                # |0|0|1|C|S|L|E E|
+                # Legend:
+                # C - Connection ID (CID) present
+                # S - Sequence number length
+                # L - Length present
+                # E - Epoch
+                if record[0] >> 5 == 0b001:
+                    self.assertTrue(record[0] & (1 << 2), 'Record has no length')
+
+            raw_socket.sendall(b''.join(records))
+
+        def _assert_truncated(self, request):
+            self.assertMsgEqual(Lwm2mErrorResponse.matching(request)(
+                code=coap.Code.RES_REQUEST_ENTITY_TOO_LARGE),
+                self.serv.recv(timeout_s=5))
+
+
+class DtlsTruncatedRecord(DtlsRecordBufferTest.Base):
+    def setUp(self):
+        super().setUp(inbuf_size=64)
+
+    def runTest(self):
+        self.create_instance(self.serv, oid=OID.Test, iid=1)
+
+        request = self._128_bytes_request()
+        self._send_records(request)
+        self._assert_truncated(request)
+
+        following = Lwm2mRead(ResPath.Device.Manufacturer).fill_placeholders()
+        self._send_records(following)
+        self.assertMsgEqual(Lwm2mContent.matching(following)(),
+                            self.serv.recv(timeout_s=5))
+
+
+class DtlsRecordAfterTruncation(DtlsRecordBufferTest.Base):
+    def setUp(self):
+        super().setUp(inbuf_size=64)
+
+    def runTest(self):
+        self.create_instance(self.serv, oid=OID.Test, iid=1)
+
+        oversized = self._128_bytes_request()
+        following = Lwm2mRead(ResPath.Device.Manufacturer).fill_placeholders()
+        self._send_records(oversized, following)
+        self._assert_truncated(oversized)
+
+        # FIXME: Trigger another receive (EMB#5887) 
+        ping = Lwm2mEmpty(type=coap.Type.CONFIRMABLE).fill_placeholders()
+        self.serv.send(ping)
+
+        self.assertMsgEqual(Lwm2mContent.matching(following)(),
+                            self.serv.recv(timeout_s=5))
+        self.assertMsgEqual(Lwm2mReset.matching(ping)(),
+                            self.serv.recv(timeout_s=5))
+
+
+class DtlsRecordExactlyFillsBuffer(DtlsRecordBufferTest.Base):
+    def setUp(self):
+        super().setUp(inbuf_size=128)
+
+    def runTest(self):
+        self.create_instance(self.serv, oid=OID.Test, iid=1)
+
+        exact = self._128_bytes_request()
+        following = Lwm2mRead(ResPath.Device.Manufacturer).fill_placeholders()
+        self._send_records(exact, following)
+        self.assertMsgEqual(Lwm2mChanged.matching(exact)(),
+                            self.serv.recv(timeout_s=5))
+
+        # FIXME: Trigger another receive (EMB#5887) 
+        ping = Lwm2mEmpty(type=coap.Type.CONFIRMABLE).fill_placeholders()
+        self.serv.send(ping)
+
+        self.assertMsgEqual(Lwm2mContent.matching(following)(),
+                            self.serv.recv(timeout_s=5))
+        self.assertMsgEqual(Lwm2mReset.matching(ping)(),
+                            self.serv.recv(timeout_s=5))
+
+
+class DtlsAlertAfterTruncation(DtlsRecordBufferTest.Base):
+    def setUp(self):
+        self.skipIfFeatureStatus('ANJAY_WITH_SSL_ERROR_API = OFF',
+                                 'SSL error API disabled')
+        super().setUp(inbuf_size=64)
+
+    def runTest(self):
+        self.create_instance(self.serv, oid=OID.Test, iid=1)
+        self.seek_demo_log_to_end()
+        oversized = self._128_bytes_request()
+        # Fatal internal_error: level 2, description 80.
+        self._send_records(oversized, alert=(2, 80))
+        self._assert_truncated(oversized)
+        # FIXME: Trigger another receive (EMB#5887) 
+        self.serv.send(Lwm2mEmpty(type=coap.Type.CONFIRMABLE))
+        self.assertIsNotNone(self.read_log_until_match(
+            rb'SSL error from server with SSID=1: category=8572, code=592',
+            timeout_s=5))
+
+    def tearDown(self):
+        super().tearDown(auto_deregister=False)

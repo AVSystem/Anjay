@@ -1,9 +1,71 @@
 # Changelog
 
+## 4.0.0 (December 18th, 2026)
+
+### LICENSE CHANGE
+- Updated AVSystem Anjay LwM2M Client SDK - Non-Commercial License to version 1.1
+
+### BREAKING CHANGES
+- Multiple log messages were adjusted to improve quality. Workflows depending on
+  log message parsing might require updating, however general log format remained unchanged.
+- `ANJAY_WITH_MODULE_SECURITY_ENGINE_SUPPORT` now requires
+  `ANJAY_WITH_SECURITY_STRUCTURED` to be enabled.
+- Anjay's approach to HSM credentials and the way they are managed has changed.
+  Replaced `anjay_security_object_install_with_hsm()`,
+  `anjay_security_hsm_configuration_t`, and the EST `est_engine_*` settings
+  with `anjay_configuration_t::hsm_query_mapper`. Install the Security Object
+  using `anjay_security_object_install()` and map managed credential slots and
+  partitions to stable HSM addresses. `anjay_security_mark_hsm_permanent()` has
+  been removed. See **Migrating an application with HSM credentials**
+  for upgrade instructions.
+- Anjay now saves built-in object and module state automatically through
+  application-provided callbacks:
+  - Removed the public per-module `*_persist()` and `*_restore()` functions
+    for Security, Server, Access Control, Attribute Storage, EST, and OSCORE.
+    Also removed the corresponding `*_is_modified()` functions and
+    `anjay_est_state_is_ready_for_persistence()`.
+  - Added `persistence_open_cb`, `persistence_close_cb`, and
+    `persistence_failure_cb` to `anjay_configuration_t`. Set all three to
+    enable automatic persistence. The open and close callbacks share
+    `persistence_cb_arg`. The failure callback reports failed saves and
+    receives its own context through `persistence_failure_cb_arg`.
+  - Added `anjay_persistence_restore_state()` to restore a snapshot during
+    initialization.
+  - Added `anjay_persistence_restore_legacy_state()` and the module-specific
+    `*_restore_legacy()` functions for one-time migration. Enable
+    `ANJAY_WITH_RESTORE_LEGACY_STATE_API` to use them.
+  See **Migrating from Anjay 3.15** article for upgrade steps and **Persistence
+  support** article for callback details.
+
+### Features
+- Added Queue Mode example code and tutorial
+- Added Logger documentation and Event Log Object example
+
+### Improvements
+- Anjay now clears resources 3 (Public Key or Identity), 4 (Server Public Key),
+  and 5 (Secret Key) when validating a NoSec Security Object instance.
+- Changed Pymbedtls (used in integration tests) to download and build Mbed TLS
+  3.6.7 instead of using the system Mbed TLS by default.
+- Bootstrap timeout now automatically reschedules next attempt, increasing the
+  exponential backoff timer, instead of aborting the procedure
+- OpenSSL integration now supports SSL Error API
+
+### Bugfixes
+- Fix Anjay not falling back to factory certificates when EST provisioned
+  certificate expires while SREN is disabled and OpenSSL integration is used
+- `has_buffered_data` in OpenSSL integration now correctly checks whether an
+  TLS session is in progress
+- Fix a memory leak on allocation failure when starting a Send operation
+- Fix a possible crash when acquiring the payload batch for a Send operation fails
+- Fix fallback mechanism to Bootstrap-Request operation in case of error during
+  blockwise Bootstrap-Pack-Request operation
+- Anjay now cancels the observation if an error occurs before it sends the first
+  block of the initial Observe response
+
+
 ## 3.15.2 (October 8th, 2026)
 
 ### Bugfixes
-
 - Fix a faulty flow of restoring persisted EST state that could cause removing
   HSM objects references
 - Fixed automatic server reactivation in

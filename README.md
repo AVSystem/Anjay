@@ -1,13 +1,12 @@
 # Anjay LwM2M library [<img align="right" height="50px" src="https://docs.avsystem.com/hubfs/Anjay_Docs/_images/avsystem_logo.png">](http://www.avsystem.com/)
 
 [![Build Status](https://github.com/AVSystem/Anjay/actions/workflows/anjay-tests.yml/badge.svg?branch=master)](https://github.com/AVSystem/Anjay/actions)
-[![Coverity Status](https://scan.coverity.com/projects/13206/badge.svg)](https://scan.coverity.com/projects/avsystem-anjay)
 
 
-## Licensing Notice (from v3.10.0)
+## Licensing Notice (from v4.0.0)
 
-Starting from **version 3.10.0**, the **Anjay LwM2M Client SDK** is distributed
-under a new **License**.
+AVSystem Anjay LwM2M Client SDK - Non-Commercial License has been updated to
+version 1.1.
 
 ### Mandatory Registration for Commercial Use
 
@@ -213,7 +212,8 @@ brew install cmake mbedtls openssl
 For initial development and testing of LwM2M clients, we recommend using the [Coiote IoT Device Management](https://avsystem.com/coiote-iot-device-management-platform/) where you can use the basic LwM2M server functionality for free.
 After registering and logging in Coiote, you can [onboard your first device](https://eu.iot.avsystem.cloud/doc/user/getting-started/onboard-your-first-device/).
 
-With a device added to the LwM2M Server, you can compile Anjay demo client and connect it to the platform by running:
+With a device added to the LwM2M Server, you can compile Anjay demo client and connect it to the platform.
+Set `<your_psk_identity>` and `<your_psk_key>` according to the configuration on the server and run the following commands:
 
 <!-- compile_instruction_begin -->
 ``` sh
@@ -222,7 +222,7 @@ git clone https://github.com/AVSystem/Anjay.git \
     && git submodule update --init \
     && cmake . \
     && make -j \
-    && ./output/bin/demo --endpoint-name $(hostname) --server-uri coap://eu.iot.avsystem.cloud:5683
+    && ./output/bin/demo --endpoint-name $(hostname) --server-uri coaps://eu.iot.avsystem.cloud:5684 --security-mode psk --identity-as-string <your_psk_identity> --key-as-string <your_psk_key>
 ```
 <!-- compile_instruction_end -->
 
@@ -256,25 +256,13 @@ a CMake invocation to one of the following DTLS backends: `openssl` or `mbedtls`
 cmake . -DDTLS_BACKEND="mbedtls" && make -j
 ```
 
-Or, if a lack of security (not recommended) is what you need for some reason:
-
-```sh
-cmake . -DDTLS_BACKEND="" && make -j
-```
-
 Compiled executables, including demo client, can be found in output/bin subdirectory.
 
 To start the demo client:
 
 ``` sh
-# uses plain CoAP
-./output/bin/demo --endpoint-name $(hostname) --server-uri coap://eu.iot.avsystem.cloud:5683
-
-# uses DTLS in PSK mode
 ./output/bin/demo --endpoint-name $(hostname) --server-uri coaps://eu.iot.avsystem.cloud:5684 --security-mode psk --identity-as-string your_psk_identity --key-as-string your_psk_key
 ```
-
-**NOTE**: When establishing a DTLS connection, the URI MUST use "coaps://". In NoSec mode (default), the URI MUST use "<coap://>".
 
 ### Raspberry Pi client
 

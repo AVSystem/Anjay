@@ -29,7 +29,12 @@
 
 #include "tests/utils/utils.h"
 
-#ifdef ANJAY_WITH_ACCESS_CONTROL
+// These tests instantiate the built-in Access Control, Security and Server
+// objects.
+#if defined(ANJAY_WITH_ACCESS_CONTROL)               \
+        && defined(ANJAY_WITH_MODULE_ACCESS_CONTROL) \
+        && defined(ANJAY_WITH_MODULE_SECURITY)       \
+        && defined(ANJAY_WITH_MODULE_SERVER)
 
 static int dummy_list_instances(anjay_t *anjay,
                                 const anjay_dm_object_def_t *const *obj,
@@ -295,4 +300,5 @@ AVS_UNIT_TEST(anjay_sync_access_control, adds_2nd_element_prefix) {
     _anjay_notify_clear_queue(&queue);
 }
 
-#endif // ANJAY_WITH_ACCESS_CONTROL
+#endif // ANJAY_WITH_ACCESS_CONTROL && ANJAY_WITH_MODULE_ACCESS_CONTROL &&
+       // ANJAY_WITH_MODULE_SECURITY && ANJAY_WITH_MODULE_SERVER

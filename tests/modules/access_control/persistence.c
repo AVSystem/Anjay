@@ -18,6 +18,17 @@
 
 #include "src/modules/access_control/anjay_mod_access_control.h"
 
+static avs_error_t persist_access_control(anjay_t *anjay_locked,
+                                          avs_stream_t *stream) {
+    avs_persistence_context_t ctx =
+            avs_persistence_store_context_create(stream);
+    avs_error_t err;
+    ANJAY_MUTEX_LOCK(anjay, anjay_locked);
+    err = _anjay_access_control_persist(anjay, &ctx);
+    ANJAY_MUTEX_UNLOCK(anjay_locked);
+    return err;
+}
+
 static int null_list_instances(anjay_t *anjay,
                                const anjay_dm_object_def_t *const *obj_ptr,
                                anjay_dm_list_ctx_t *ctx) {
@@ -109,11 +120,11 @@ AVS_UNIT_TEST(access_control_persistence, empty_aco) {
     AVS_UNIT_ASSERT_SUCCESS(anjay_access_control_install(anjay1));
     AVS_UNIT_ASSERT_SUCCESS(anjay_access_control_install(anjay2));
     AVS_UNIT_ASSERT_SUCCESS(
-            anjay_access_control_persist(anjay1, (avs_stream_t *) &ctx.out));
+            persist_access_control(anjay1, (avs_stream_t *) &ctx.out));
 
     ctx.in.buffer_size = avs_stream_outbuf_offset(&ctx.out);
-    AVS_UNIT_ASSERT_SUCCESS(
-            anjay_access_control_restore(anjay2, (avs_stream_t *) &ctx.in));
+    AVS_UNIT_ASSERT_SUCCESS(anjay_access_control_restore_legacy(
+            anjay2, (avs_stream_t *) &ctx.in));
     ANJAY_MUTEX_LOCK(anjay1_unlocked, anjay1);
     ANJAY_MUTEX_LOCK(anjay2_unlocked, anjay2);
     AVS_UNIT_ASSERT_TRUE(aco_equal(_anjay_access_control_get(anjay1_unlocked),
@@ -230,11 +241,11 @@ AVS_UNIT_TEST(access_control_persistence, normal_usage) {
     AVS_LIST_APPEND(&ac1->current.instances, entry2);
     AVS_UNIT_ASSERT_EQUAL(AVS_LIST_SIZE(ac1->current.instances), 4);
     AVS_UNIT_ASSERT_SUCCESS(
-            anjay_access_control_persist(anjay1, (avs_stream_t *) &ctx.out));
+            persist_access_control(anjay1, (avs_stream_t *) &ctx.out));
 
     ctx.in.buffer_size = avs_stream_outbuf_offset(&ctx.out);
-    AVS_UNIT_ASSERT_SUCCESS(
-            anjay_access_control_restore(anjay2, (avs_stream_t *) &ctx.in));
+    AVS_UNIT_ASSERT_SUCCESS(anjay_access_control_restore_legacy(
+            anjay2, (avs_stream_t *) &ctx.in));
 
     AVS_UNIT_ASSERT_EQUAL(AVS_LIST_SIZE(ac2->current.instances), 4);
     AVS_UNIT_ASSERT_TRUE(aco_equal(ac1, ac2));

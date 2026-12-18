@@ -1,3 +1,5 @@
+#error "Standalone Objects support is suspended."
+
 #include <assert.h>
 #include <stdlib.h>
 #include <string.h>
@@ -988,11 +990,7 @@ bool standalone_security_object_is_modified(
     if (!repr) {
         security_log(ERROR, _("Security object is not registered"));
     } else {
-        if (repr->in_transaction) {
-            result = repr->saved_modified_since_persist;
-        } else {
-            result = repr->modified_since_persist;
-        }
+        result = repr->modified_since_persist;
     }
     return result;
 }

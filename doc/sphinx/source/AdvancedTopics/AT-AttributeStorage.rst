@@ -57,39 +57,6 @@ to the `documentation <../api/api_generated/file_include_public_anjay_attr_stora
 Persistence
 ^^^^^^^^^^^
 
-To facilitate storing attribute values between executions of the program, the
-Attribute Storage subsystem contains a persistence code, that can be used to
-serialize and deserialize all the stored attributes to some kind of external
-memory.
+Anjay saves Attribute Storage as part of its persistent state.
 
-To use the persistence code, you first need to include the appropriate header:
-
-.. code-block:: c
-
-    #include <anjay/attr_storage.h>
-
-It contains declarations of the two functions that can be used to manage the
-persistent information:
-
-.. snippet-source:: include_public/anjay/attr_storage.h
-
-    avs_error_t anjay_attr_storage_persist(anjay_t *anjay,
-                                           avs_stream_t *out_stream);
-
-.. snippet-source:: include_public/anjay/attr_storage.h
-
-    avs_error_t anjay_attr_storage_restore(anjay_t *anjay, avs_stream_t *in_stream);
-
-
-The data are read or written to and from objects of the
-``avs_stream_t`` type. Please refer to documentation of
-`AVSystem Commons <https://github.com/AVSystem/avs_commons>`_ for information on
-what it is and how to create one.
-
-For the simple case, the ``avs_stream_file_`` family of functions may be useful.
-
-.. note:: The persistence functions shall be called after registering all the
-          LwM2M Objects in the Anjay object and fully loading the data model
-          structure (i.e. instantiating all the Object Instances that are
-          supposed to be instantiated). Otherwise, attributes stored for
-          non-existent Objects or their Instances will be discarded.
+For details, see: :doc:`/AdvancedTopics/AT-Persistence`.

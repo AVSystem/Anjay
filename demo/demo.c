@@ -33,6 +33,7 @@
 #include <avsystem/commons/avs_url.h>
 
 #include <assert.h>
+#include <errno.h>
 #include <inttypes.h>
 #include <signal.h>
 #include <stdio.h>
@@ -47,6 +48,8 @@
 
 #include <avsystem/coap/code.h>
 #include <avsystem/commons/avs_base64.h>
+#include <avsystem/commons/avs_errno.h>
+#include <avsystem/commons/avs_memory.h>
 #include <avsystem/commons/avs_stream_file.h>
 
 #include <anjay/access_control.h>
@@ -85,6 +88,16 @@
 #ifdef AVS_COMMONS_NET_WITH_MBEDTLS_SSLKEYLOG
 #    define SSLKEYLOGFILE "/tmp/sslkey.log"
 #endif // AVS_COMMONS_NET_WITH_MBEDTLS_SSLKEYLOG
+
+#ifdef AVS_COMMONS_WITH_MBEDTLS
+#    include <mbedtls/ssl.h>
+#    include <mbedtls/version.h>
+#endif // AVS_COMMONS_WITH_MBEDTLS
+
+#ifdef AVS_COMMONS_WITH_OPENSSL
+#    include <openssl/opensslconf.h>
+#    include <openssl/opensslv.h>
+#endif // AVS_COMMONS_WITH_OPENSSL
 
 static int security_object_reload(anjay_demo_t *demo) {
 #ifdef WITH_DEMO_USE_STANDALONE_OBJECTS
@@ -264,48 +277,67 @@ void demo_reload_servers(anjay_demo_t *demo) {
     }
 }
 
+#if defined(AVS_COMMONS_WITH_AVS_PERSISTENCE)    \
+        && defined(AVS_COMMONS_STREAM_WITH_FILE) \
+        && !defined(WITH_DEMO_USE_STANDALONE_OBJECTS)
+static avs_error_t demo_persistence_open(void *arg,
+                                         anjay_persistence_location_t location,
+                                         anjay_persistence_open_mode_t mode,
+                                         avs_stream_t **out_stream) {
+    *out_stream = NULL;
+    if (location != ANJAY_PERSISTENCE_LOCATION_A
+            && location != ANJAY_PERSISTENCE_LOCATION_B) {
+        return avs_errno(AVS_EINVAL);
+    }
+    if (mode != ANJAY_PERSISTENCE_OPEN_READ
+            && mode != ANJAY_PERSISTENCE_OPEN_WRITE_TRUNCATE) {
+        return avs_errno(AVS_EINVAL);
+    }
+    anjay_demo_t *demo = (anjay_demo_t *) arg;
+    const char *filename =
+            location == ANJAY_PERSISTENCE_LOCATION_A ? "state-a" : "state-b";
+    size_t base_size = strlen(demo->persistence_dir);
+    bool needs_separator =
+            !base_size || demo->persistence_dir[base_size - 1] != '/';
+    if (base_size > SIZE_MAX - sizeof("/state-a")) {
+        return avs_errno(AVS_ENOMEM);
+    }
+    size_t path_size = base_size + sizeof("/state-a");
+    char *path = (char *) avs_malloc(path_size);
+    if (!path) {
+        return avs_errno(AVS_ENOMEM);
+    }
+    snprintf(path, path_size, "%s%s%s", demo->persistence_dir,
+             needs_separator ? "/" : "", filename);
+    errno = 0;
+    *out_stream =
+            avs_stream_file_create(path, mode == ANJAY_PERSISTENCE_OPEN_READ
+                                                 ? AVS_STREAM_FILE_READ
+                                                 : AVS_STREAM_FILE_WRITE);
+    avs_error_t err =
+            *out_stream ? AVS_OK
+                        : avs_errno(errno == ENOENT ? AVS_ENOENT : AVS_EIO);
+    avs_free(path);
+    return err;
+}
+
+static avs_error_t demo_persistence_close(void *arg, avs_stream_t *stream) {
+    (void) arg;
+    // The stream owns the storage resource, so closing it completes the store.
+    return avs_stream_cleanup(&stream);
+}
+
+static void demo_persistence_failure(void *arg) {
+    (void) arg;
+    demo_log(ERROR, "Persistence failed. Shutting down the demo.");
+    exit(EXIT_FAILURE);
+}
+#endif // defined(AVS_COMMONS_WITH_AVS_PERSISTENCE) &&
+       // defined(AVS_COMMONS_STREAM_WITH_FILE) &&
+       // !defined(WITH_DEMO_USE_STANDALONE_OBJECTS)
+
 static void demo_delete(anjay_demo_t *demo) {
     avs_sched_del(&demo->notify_time_dependent_job);
-
-#if defined(AVS_COMMONS_WITH_AVS_PERSISTENCE) \
-        && defined(AVS_COMMONS_STREAM_WITH_FILE)
-#    ifdef ANJAY_WITH_ATTR_STORAGE
-    if (demo->anjay && demo->attr_storage_file) {
-        avs_stream_t *data = avs_stream_file_create(demo->attr_storage_file,
-                                                    AVS_STREAM_FILE_WRITE);
-        if (!data
-                || avs_is_err(anjay_attr_storage_persist(demo->anjay, data))) {
-            demo_log(ERROR, "Cannot persist attribute storage to file %s",
-                     demo->attr_storage_file);
-        }
-        avs_stream_cleanup(&data);
-    }
-#    endif // ANJAY_WITH_ATTR_STORAGE
-
-    if (demo->anjay && demo->dm_persistence_file) {
-        avs_stream_t *data = avs_stream_file_create(demo->dm_persistence_file,
-                                                    AVS_STREAM_FILE_WRITE);
-        if (!data
-#    ifdef WITH_DEMO_USE_STANDALONE_OBJECTS
-                || avs_is_err(standalone_security_object_persist(
-                           demo->security_obj_ptr, data))
-                || avs_is_err(standalone_server_object_persist(
-                           demo->server_obj_ptr, data))
-#    else  // WITH_DEMO_USE_STANDALONE_OBJECTS
-                || avs_is_err(anjay_security_object_persist(demo->anjay, data))
-                || avs_is_err(anjay_server_object_persist(demo->anjay, data))
-#    endif // WITH_DEMO_USE_STANDALONE_OBJECTS
-#    ifdef ANJAY_WITH_MODULE_ACCESS_CONTROL
-                || avs_is_err(anjay_access_control_persist(demo->anjay, data))
-#    endif // ANJAY_WITH_MODULE_ACCESS_CONTROL
-        ) {
-            demo_log(ERROR, "Cannot persist data model to file %s",
-                     demo->dm_persistence_file);
-        }
-        avs_stream_cleanup(&data);
-    }
-#endif // defined(AVS_COMMONS_WITH_AVS_PERSISTENCE) &&
-       // defined(AVS_COMMONS_STREAM_WITH_FILE)
 
     if (demo->schedule_update_on_exit) {
         demo_log(INFO, "forced registration update on exit");
@@ -350,6 +382,7 @@ static void demo_delete(anjay_demo_t *demo) {
     avs_free(demo);
 }
 
+#ifdef ANJAY_WITH_MODULE_ACCESS_CONTROL
 static bool has_bootstrap_server(anjay_demo_t *demo) {
     const server_entry_t *server;
     DEMO_FOREACH_SERVER_ENTRY(server, demo->connection_args) {
@@ -371,7 +404,6 @@ static size_t count_non_bootstrap_servers(anjay_demo_t *demo) {
     return result;
 }
 
-#ifdef ANJAY_WITH_MODULE_ACCESS_CONTROL
 static int add_default_access_entries(anjay_demo_t *demo) {
     if (has_bootstrap_server(demo) || count_non_bootstrap_servers(demo) <= 1) {
         // ACLs are not necessary
@@ -447,6 +479,8 @@ static const char *derive_binding_mode_from_uri(const char *uri) {
 
     return "U";
 }
+
+// ANJAY_WITH_EST_ENGINE_SUPPORT
 
 static int get_single_instance(const anjay_dm_object_def_t **obj_ptr,
                                AVS_LIST(anjay_iid_t) *out) {
@@ -645,6 +679,71 @@ static void confirmable_notification_status_callback(
     }
 }
 
+#if defined(AVS_COMMONS_STREAM_WITH_FILE)               \
+        && defined(ANJAY_WITH_RESTORE_LEGACY_STATE_API) \
+        && !defined(WITH_DEMO_USE_STANDALONE_OBJECTS)
+static avs_error_t restore_legacy_persistence_files(anjay_t *anjay, void *arg) {
+    const anjay_demo_t *demo = (const anjay_demo_t *) arg;
+    const char *path = demo->legacy_dm_persistence_file;
+    avs_stream_t *data = avs_stream_file_create(path, AVS_STREAM_FILE_READ);
+    avs_error_t err = avs_errno(AVS_EIO);
+    if (!data) {
+        demo_log(ERROR, "Cannot open legacy data model file %s", path);
+        goto finish;
+    }
+    if (avs_is_err((err = anjay_security_object_restore_legacy(anjay, data)))) {
+        demo_log(ERROR, "Cannot restore Security Object from %s", path);
+        goto finish;
+    }
+    if (avs_is_err((err = anjay_server_object_restore_legacy(anjay, data)))) {
+        demo_log(ERROR, "Cannot restore Server Object from %s", path);
+        goto finish;
+    }
+#    ifdef ANJAY_WITH_MODULE_ACCESS_CONTROL
+    if (avs_is_err((err = anjay_access_control_restore_legacy(anjay, data)))) {
+        demo_log(ERROR, "Cannot restore Access Control Object from %s", path);
+        goto finish;
+    }
+#    endif // ANJAY_WITH_MODULE_ACCESS_CONTROL
+    if (avs_is_err((err = avs_stream_cleanup(&data)))) {
+        demo_log(ERROR, "Cannot close legacy data model file %s", path);
+        goto finish;
+    }
+    demo_log(DEBUG, "Restored legacy data model from %s", path);
+#    ifdef ANJAY_WITH_ATTR_STORAGE
+    if (demo->legacy_attr_storage_file) {
+        path = demo->legacy_attr_storage_file;
+        data = avs_stream_file_create(path, AVS_STREAM_FILE_READ);
+        if (!data) {
+            demo_log(ERROR, "Cannot open legacy attribute storage file %s",
+                     path);
+            err = avs_errno(AVS_EIO);
+            goto finish;
+        }
+        if (avs_is_err(
+                    (err = anjay_attr_storage_restore_legacy(anjay, data)))) {
+            demo_log(ERROR, "Cannot restore attribute storage from %s", path);
+            goto finish;
+        }
+    }
+#    endif // ANJAY_WITH_ATTR_STORAGE
+finish:
+    if (data) {
+        err = avs_stream_cleanup(&data);
+        if (avs_is_err(err)) {
+            demo_log(ERROR, "Cannot close legacy persistence file %s", path);
+        }
+    }
+
+    if (avs_is_ok(err)) {
+        demo_log(DEBUG, "Restored legacy persistence files");
+    }
+    return err;
+}
+#endif // defined(AVS_COMMONS_STREAM_WITH_FILE) &&
+       // defined(ANJAY_WITH_RESTORE_LEGACY_STATE_API) &&
+       // !defined(WITH_DEMO_USE_STANDALONE_OBJECTS)
+
 static int demo_init(anjay_demo_t *demo, cmdline_args_t *cmdline_args) {
     demo->allocated_buffers = cmdline_args->allocated_buffers;
     cmdline_args->allocated_buffers = NULL;
@@ -723,6 +822,8 @@ static int demo_init(anjay_demo_t *demo, cmdline_args_t *cmdline_args) {
 #endif // ANJAY_WITH_COAP_DOWNLOAD
     };
 
+    // ANJAY_WITH_EST_ENGINE_SUPPORT
+
 #ifdef ANJAY_WITH_LWM2M11
     if (cmdline_args->pkix_trust_store) {
         struct stat st;
@@ -764,14 +865,27 @@ static int demo_init(anjay_demo_t *demo, cmdline_args_t *cmdline_args) {
 
     demo->connection_args = &cmdline_args->connection_args;
 #ifdef AVS_COMMONS_STREAM_WITH_FILE
-#    ifdef ANJAY_WITH_ATTR_STORAGE
-    demo->attr_storage_file = cmdline_args->attr_storage_file;
-#    endif // ANJAY_WITH_ATTR_STORAGE
+#    if defined(ANJAY_WITH_ATTR_STORAGE) \
+            && defined(ANJAY_WITH_RESTORE_LEGACY_STATE_API)
+    demo->legacy_attr_storage_file = cmdline_args->legacy_attr_storage_file;
+#    endif // defined(ANJAY_WITH_ATTR_STORAGE) &&
+           // defined(ANJAY_WITH_RESTORE_LEGACY_STATE_API)
 #    ifdef AVS_COMMONS_WITH_AVS_PERSISTENCE
-    demo->dm_persistence_file = cmdline_args->dm_persistence_file;
-#    endif // AVS_COMMONS_WITH_AVS_PERSISTENCE
-           // defined(ANJAY_WITH_LWM2M11) && defined(WITH_AVS_COAP_TCP)
-#endif     // AVS_COMMONS_STREAM_WITH_FILE
+    demo->persistence_dir = cmdline_args->persistence_dir;
+#        ifndef WITH_DEMO_USE_STANDALONE_OBJECTS
+    if (demo->persistence_dir) {
+        config.persistence_open_cb = demo_persistence_open;
+        config.persistence_close_cb = demo_persistence_close;
+        config.persistence_cb_arg = demo;
+        config.persistence_failure_cb = demo_persistence_failure;
+    }
+#        endif // WITH_DEMO_USE_STANDALONE_OBJECTS
+#        ifdef ANJAY_WITH_RESTORE_LEGACY_STATE_API
+    demo->legacy_dm_persistence_file = cmdline_args->legacy_dm_persistence_file;
+#        endif // ANJAY_WITH_RESTORE_LEGACY_STATE_API
+#    endif     // AVS_COMMONS_WITH_AVS_PERSISTENCE
+               // defined(ANJAY_WITH_LWM2M11) && defined(WITH_AVS_COAP_TCP)
+#endif         // AVS_COMMONS_STREAM_WITH_FILE
     { demo->anjay = anjay_new(&config); }
     if (!demo->anjay
 #ifdef ANJAY_WITH_MODULE_ACCESS_CONTROL
@@ -780,6 +894,9 @@ static int demo_init(anjay_demo_t *demo, cmdline_args_t *cmdline_args) {
     ) {
         return -1;
     }
+
+    demo->event_loop_with_error_handling =
+            cmdline_args->event_loop_with_error_handling;
 
     if (
 #ifdef WITH_DEMO_USE_STANDALONE_OBJECTS
@@ -825,12 +942,22 @@ static int demo_init(anjay_demo_t *demo, cmdline_args_t *cmdline_args) {
                     || install_object(
                                demo, cell_connectivity_object_create(demo),
                                NULL, NULL, cell_connectivity_object_release)
-                    || install_object(demo,
-                                      cm_object_create(
-                                              cmdline_args->network_bearer,
-                                              cmdline_args->location_area_code),
-                                      NULL, cm_notify_time_dependent,
-                                      cm_object_release)
+                    || install_object(
+                               demo,
+                               cm_object_create(
+                                       cmdline_args->network_bearer,
+                                       cmdline_args->location_area_code,
+                                       cmdline_args
+                                               ->cell_connectivity_diagnostics_args
+                                               .mcc,
+                                       cmdline_args
+                                               ->cell_connectivity_diagnostics_args
+                                               .mnc,
+                                       cmdline_args
+                                               ->cell_connectivity_diagnostics_args
+                                               .serving_cell_id),
+                               NULL, cm_notify_time_dependent,
+                               cm_object_release)
                     || install_object(demo, cs_object_create(), NULL, NULL,
                                       cs_object_release)
                     || install_object(
@@ -871,37 +998,44 @@ static int demo_init(anjay_demo_t *demo, cmdline_args_t *cmdline_args) {
 #endif // ANJAY_WITH_LWM2M_GATEWAY
 
     bool dm_persistence_restored = false;
-#if defined(AVS_COMMONS_WITH_AVS_PERSISTENCE) \
-        && defined(AVS_COMMONS_STREAM_WITH_FILE)
-    if (cmdline_args->dm_persistence_file) {
-        avs_stream_t *data =
-                avs_stream_file_create(cmdline_args->dm_persistence_file,
-                                       AVS_STREAM_FILE_READ);
-        if (!data
-#    ifdef WITH_DEMO_USE_STANDALONE_OBJECTS
-                || avs_is_err(standalone_security_object_restore(
-                           demo->security_obj_ptr, data))
-                || avs_is_err(standalone_server_object_restore(
-                           demo->server_obj_ptr, data))
-#    else  // WITH_DEMO_USE_STANDALONE_OBJECTS
-                || avs_is_err(anjay_security_object_restore(demo->anjay, data))
-                || avs_is_err(anjay_server_object_restore(demo->anjay, data))
-#    endif // WITH_DEMO_USE_STANDALONE_OBJECTS
-#    ifdef ANJAY_WITH_MODULE_ACCESS_CONTROL
-                || avs_is_err(anjay_access_control_restore(demo->anjay, data))
-#    endif // ANJAY_WITH_MODULE_ACCESS_CONTROL
-        ) {
-            demo_log(ERROR, "Cannot restore data model from file %s",
-                     cmdline_args->dm_persistence_file);
+#if defined(AVS_COMMONS_WITH_AVS_PERSISTENCE)    \
+        && defined(AVS_COMMONS_STREAM_WITH_FILE) \
+        && !defined(WITH_DEMO_USE_STANDALONE_OBJECTS)
+
+    avs_error_t err = avs_errno(AVS_ENOENT);
+    if (cmdline_args->persistence_dir) {
+        err = anjay_persistence_restore_state(demo->anjay);
+#    ifdef ANJAY_WITH_RESTORE_LEGACY_STATE_API
+        if (avs_is_err(err) && demo->legacy_dm_persistence_file) {
+            demo_log(WARNING,
+                     "Cannot restore current persistence; trying legacy files");
+            err = anjay_persistence_restore_legacy_state(
+                    demo->anjay, restore_legacy_persistence_files, demo);
+        }
+#    endif // ANJAY_WITH_RESTORE_LEGACY_STATE_API
+        if (avs_is_err(err)) {
+            demo_log(ERROR, "Cannot restore data model from persistence");
         } else {
             dm_persistence_restored = true;
         }
-        avs_stream_cleanup(&data);
     }
 #endif // defined(AVS_COMMONS_WITH_AVS_PERSISTENCE) &&
-       // defined(AVS_COMMONS_STREAM_WITH_FILE)
+       // defined(AVS_COMMONS_STREAM_WITH_FILE) &&
+       // !defined(WITH_DEMO_USE_STANDALONE_OBJECTS)
 
     if (!dm_persistence_restored) {
+        if (!cmdline_args->connection_args.servers[0].uri
+#ifdef AVS_COMMONS_STREAM_WITH_FILE
+#    ifdef ANJAY_WITH_MODULE_FACTORY_PROVISIONING
+                && !cmdline_args->provisioning_file
+#    endif // ANJAY_WITH_MODULE_FACTORY_PROVISIONING
+#endif     // AVS_COMMONS_STREAM_WITH_FILE
+        ) {
+            demo_log(ERROR,
+                     "Cannot start without restored state, a server URI, "
+                     "or a provisioning file");
+            return -1;
+        }
         demo_reload_servers(demo);
 
 #ifdef ANJAY_WITH_MODULE_FACTORY_PROVISIONING
@@ -909,14 +1043,14 @@ static int demo_init(anjay_demo_t *demo, cmdline_args_t *cmdline_args) {
             avs_stream_t *data =
                     avs_stream_file_create(cmdline_args->provisioning_file,
                                            AVS_STREAM_FILE_READ);
-            avs_error_t err = AVS_OK;
+            avs_error_t provisioning_err = AVS_OK;
             if (!data) {
-                err = avs_errno(AVS_EIO);
+                provisioning_err = avs_errno(AVS_EIO);
             } else {
-                err = anjay_factory_provision(demo->anjay, data);
+                provisioning_err = anjay_factory_provision(demo->anjay, data);
                 avs_stream_cleanup(&data);
             }
-            if (avs_is_err(err)) {
+            if (avs_is_err(provisioning_err)) {
                 demo_log(ERROR, "Cannot provision client from file %s",
                          cmdline_args->provisioning_file);
                 return -1;
@@ -1005,24 +1139,6 @@ static int demo_init(anjay_demo_t *demo, cmdline_args_t *cmdline_args) {
     }
 #endif // ANJAY_WITH_MODULE_ACCESS_CONTROL
 
-#if defined(ANJAY_WITH_ATTR_STORAGE) && defined(AVS_COMMONS_STREAM_WITH_FILE)
-    if (cmdline_args->attr_storage_file) {
-        avs_stream_t *data =
-                avs_stream_file_create(cmdline_args->attr_storage_file,
-                                       AVS_STREAM_FILE_READ);
-        if (!data
-                || avs_is_err(anjay_attr_storage_restore(demo->anjay, data))) {
-            demo_log(
-                    ERROR,
-                    "Cannot restore attribute storage persistence from file %s",
-                    cmdline_args->attr_storage_file);
-        }
-        // no success log there, as Attribute Storage module logs it by itself
-        avs_stream_cleanup(&data);
-    }
-#endif // defined(ANJAY_WITH_ATTR_STORAGE) &&
-       // defined(AVS_COMMONS_STREAM_WITH_FILE)
-
     reschedule_notify_time_dependent(demo);
 
     if (cmdline_args->start_offline
@@ -1048,6 +1164,27 @@ static anjay_demo_t *demo_new(cmdline_args_t *cmdline_args) {
         return NULL;
     }
 
+    bool cid_available = false, tls13_available = false;
+
+#if defined(AVS_COMMONS_WITH_MBEDTLS) && defined(MBEDTLS_SSL_DTLS_CONNECTION_ID)
+    cid_available = true;
+#endif // AVS_COMMONS_WITH_MBEDTLS && MBEDTLS_SSL_DTLS_CONNECTION_ID
+
+#if defined(AVS_COMMONS_WITH_MBEDTLS) && defined(MBEDTLS_SSL_PROTO_TLS1_3)
+    tls13_available = true;
+#endif // AVS_COMMONS_WITH_MBEDTLS && MBEDTLS_SSL_PROTO_TLS1_3
+
+#if defined(AVS_COMMONS_WITH_OPENSSL) && OPENSSL_VERSION_NUMBER >= 0x1010100fL \
+        && !defined(OPENSSL_NO_TLS1_3)
+    tls13_available = true;
+#endif // AVS_COMMONS_WITH_OPENSSL && !OPENSSL_NO_TLS1_3 &&
+       // OPENSSL_VERSION_NUMBER >= 1.1.1
+
+    demo_log(INFO, "TLS 1.3 is %s",
+             tls13_available ? "available" : "unavailable");
+    demo_log(INFO, "Connection ID is %s",
+             cid_available ? "available" : "unavailable");
+
     if (demo_init(demo, cmdline_args)) {
         demo_delete(demo);
         return NULL;
@@ -1060,9 +1197,17 @@ static void *event_loop_func(void *demo) {
     // NOTE: This log is expected by our test suite (see Lwm2mTest.start_demo())
     // Please don't remove.
     demo_log(INFO, "*** ANJAY DEMO STARTUP FINISHED ***");
-    int result = anjay_event_loop_run(
-            ((anjay_demo_t *) demo)->anjay,
-            avs_time_duration_from_scalar(100, AVS_TIME_MS));
+
+    int result = 0;
+    if (((anjay_demo_t *) demo)->event_loop_with_error_handling) {
+        result = anjay_event_loop_run_with_error_handling(
+                ((anjay_demo_t *) demo)->anjay,
+                avs_time_duration_from_scalar(100, AVS_TIME_MS));
+    } else {
+        result = anjay_event_loop_run(
+                ((anjay_demo_t *) demo)->anjay,
+                avs_time_duration_from_scalar(100, AVS_TIME_MS));
+    }
     // force the stdin reading loop to finish
     close(STDIN_FILENO);
     return (void *) (intptr_t) result;
@@ -1111,6 +1256,7 @@ log_handler(avs_log_level_t level, const char *module, const char *message) {
 }
 
 static void cmdline_args_cleanup(cmdline_args_t *cmdline_args) {
+    // ANJAY_WITH_EST_ENGINE_SUPPORT
 #ifdef ANJAY_WITH_MODULE_ACCESS_CONTROL
     AVS_LIST_CLEAR(&cmdline_args->access_entries);
 #endif // ANJAY_WITH_MODULE_ACCESS_CONTROL

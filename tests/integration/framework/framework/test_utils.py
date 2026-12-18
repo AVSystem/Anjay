@@ -66,19 +66,6 @@ if sys.version_info[0] == 3 and sys.version_info[1] < 7:
 else:
     namedtuple = collections.namedtuple
 
-
-class SequentialMsgIdGenerator:
-    def __init__(self, start_id):
-        self.curr_id = start_id
-
-    def __next__(self):
-        return self.next()
-
-    def next(self):
-        self.curr_id = (self.curr_id + 1) % 2 ** 16
-        return self.curr_id
-
-
 def generate_temp_filename(suffix='', prefix='tmp', dir=None):
     with tempfile.NamedTemporaryFile(suffix=suffix, prefix=prefix, dir=dir) as f:
         return f.name

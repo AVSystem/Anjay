@@ -14,6 +14,7 @@
 
 #include <anjay/attr_storage.h>
 #include <anjay/core.h>
+#include <anjay/server.h>
 
 #include <anjay_modules/anjay_dm_utils.h>
 #include <anjay_modules/dm/anjay_execute.h>
@@ -2320,6 +2321,51 @@ AVS_UNIT_TEST(set_attribs, fail_on_null_attribs) {
     AVS_UNIT_ASSERT_FAILED(anjay_attr_storage_set_resource_attrs(
             anjay, 1, OBJ_NOATTRS->oid, 30, 50, NULL));
     DM_TEST_FINISH;
+}
+
+AVS_UNIT_TEST(set_attribs, reject_writes_during_transaction) {
+    anjay_t *anjay = anjay_new(DM_TEST_CONFIGURATION());
+    AVS_UNIT_ASSERT_NOT_NULL(anjay);
+    AVS_UNIT_ASSERT_SUCCESS(anjay_attr_storage_purge(anjay));
+    AVS_UNIT_ASSERT_SUCCESS(anjay_server_object_install(anjay));
+    anjay_iid_t server_iid = 0;
+    AVS_UNIT_ASSERT_SUCCESS(
+            anjay_server_object_add_instance(anjay,
+                                             &(const anjay_server_instance_t) {
+                                                 .ssid = 1,
+                                                 .lifetime = 60,
+                                                 .default_min_period = -1,
+                                                 .default_max_period = -1,
+                                                 .disable_timeout = -1,
+                                                 .binding = "U"
+                                             },
+                                             &server_iid));
+    AVS_UNIT_ASSERT_SUCCESS(anjay_register_object(anjay, &OBJ_NOATTRS));
+    ANJAY_MUTEX_LOCK(anjay_unlocked, anjay);
+    AVS_UNIT_ASSERT_NULL(anjay_unlocked->attr_storage.objects);
+    AVS_UNIT_ASSERT_SUCCESS(_anjay_dm_transaction_begin(anjay_unlocked));
+    ANJAY_MUTEX_UNLOCK(anjay);
+
+    // The guard runs before SSID lookup, so these calls need no DM mocks.
+    anjay_dm_oi_attributes_t attrs = ANJAY_DM_OI_ATTRIBUTES_EMPTY;
+    attrs.min_period = 1;
+    AVS_UNIT_ASSERT_FAILED(anjay_attr_storage_set_object_attrs(
+            anjay, 1, OBJ_NOATTRS->oid, &attrs));
+    AVS_UNIT_ASSERT_FAILED(anjay_attr_storage_set_instance_attrs(
+            anjay, 1, OBJ_NOATTRS->oid, 0, &attrs));
+    AVS_UNIT_ASSERT_FAILED(anjay_attr_storage_set_resource_attrs(
+            anjay, 1, OBJ_NOATTRS->oid, 0, 0, &ANJAY_DM_R_ATTRIBUTES_EMPTY));
+    AVS_UNIT_ASSERT_FAILED(anjay_attr_storage_purge(anjay));
+#ifdef ANJAY_WITH_LWM2M11
+    AVS_UNIT_ASSERT_FAILED(anjay_attr_storage_set_resource_instance_attrs(
+            anjay, 1, OBJ_NOATTRS->oid, 0, 0, 0, &ANJAY_DM_R_ATTRIBUTES_EMPTY));
+#endif // ANJAY_WITH_LWM2M11
+    ANJAY_MUTEX_LOCK(anjay_unlocked, anjay);
+    AVS_UNIT_ASSERT_TRUE(_anjay_dm_transaction_in_progress(anjay_unlocked));
+    AVS_UNIT_ASSERT_NULL(anjay_unlocked->attr_storage.objects);
+    AVS_UNIT_ASSERT_FAILED(_anjay_dm_transaction_finish(anjay_unlocked, -1));
+    ANJAY_MUTEX_UNLOCK(anjay);
+    anjay_delete(anjay);
 }
 
 static const anjay_dm_oi_attributes_t *FAKE_DM_ATTRS =

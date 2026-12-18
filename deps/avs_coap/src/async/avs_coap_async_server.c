@@ -121,6 +121,11 @@ server_exchange_create(avs_coap_ctx_t *ctx,
                        const server_exchange_create_args_t *args) {
     assert(avs_coap_code_is_response(args->response_code));
 
+    const bool response_is_success =
+            avs_coap_code_is_success(args->response_code);
+    const uint32_t *observe_option_value =
+            response_is_success ? args->observe_option_value : NULL;
+
     // Add a few extra bytes for BLOCK1/2 options in case request/response
     // turns out to be large
     const size_t request_key_options_capacity =
@@ -129,7 +134,7 @@ server_exchange_create(avs_coap_ctx_t *ctx,
     // We may need to add both BLOCK1 and BLOCK2 to response options
     const size_t response_options_capacity =
             args->response_options->capacity + AVS_COAP_OPT_BLOCK_MAX_SIZE * 2
-            + (args->observe_option_value ? AVS_COAP_OPT_OBSERVE_MAX_SIZE : 0);
+            + (observe_option_value ? AVS_COAP_OPT_OBSERVE_MAX_SIZE : 0);
 
     AVS_LIST(avs_coap_exchange_t) exchange =
             (AVS_LIST(avs_coap_exchange_t)) AVS_LIST_NEW_BUFFER(
@@ -179,16 +184,21 @@ server_exchange_create(avs_coap_ctx_t *ctx,
                                                response_options_capacity);
 
 #ifdef WITH_AVS_COAP_OBSERVE
-    if (args->observe_option_value) {
+    if (observe_option_value) {
         avs_coap_options_remove_by_number(&exchange->options,
                                           AVS_COAP_OPTION_OBSERVE);
-        if (avs_is_err(avs_coap_options_add_observe(
-                    &exchange->options,
-                    (uint32_t) *args->observe_option_value))) {
+        if (avs_is_err(avs_coap_options_add_observe(&exchange->options,
+                                                    *observe_option_value))) {
             AVS_UNREACHABLE();
         }
     }
 #endif // WITH_AVS_COAP_OBSERVE
+    if (!response_is_success) {
+        // RFC 7641, section 4.2: non-2.xx responses cannot include Observe.
+        // Remove Observe even if the caller supplied it in the header.
+        avs_coap_options_remove_by_number(&exchange->options,
+                                          AVS_COAP_OPTION_OBSERVE);
+    }
 
     return exchange;
 }
@@ -565,7 +575,7 @@ avs_coap_server_setup_async_response(avs_coap_request_ctx_t *ctx,
         return avs_errno(AVS_EINVAL);
     }
 
-    if (!ctx->observe_established
+    if (avs_coap_code_is_success(response->code) && !ctx->observe_established
             && _avs_coap_option_exists(&response->options,
                                        AVS_COAP_OPTION_OBSERVE)) {
         LOG(ERROR,

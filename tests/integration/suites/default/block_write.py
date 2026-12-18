@@ -14,8 +14,6 @@ from collections import namedtuple
 from framework.lwm2m_test import *
 from framework.create_package import make_firmware_package
 
-msg_id_generator = SequentialMsgIdGenerator(42)
-
 A_LOT = 10000
 A_LOT_OF_STUFF = random_stuff(A_LOT)
 
@@ -49,7 +47,7 @@ def packets_from_chunks(chunks, process_options=None, path=ResPath.FirmwareUpdat
         yield coap.Packet(type=coap.Type.CONFIRMABLE,
                           code=code,
                           token=random_stuff(size=5),
-                          msg_id=next(msg_id_generator),
+                          msg_id=coap.packet.get_next_msg_id(),
                           options=options,
                           content=chunk.content)
 
