@@ -120,11 +120,56 @@ class BootstrapPackFallbackTest(BootstrapPackTest.Test):
         self.bootstrap_server.send(Lwm2mErrorResponse.matching(
             pkt)(code=coap.Code.RES_NOT_IMPLEMENTED))
 
-        # Fallback to casual bootstrap
+        # Fallback to the Bootstrap Request
         self.assertDemoRequestsBootstrap(endpoint=DEMO_ENDPOINT_NAME,
                                          preferred_content_format=coap.ContentFormat.APPLICATION_LWM2M_SENML_CBOR)
 
-        # Now we can perform the casual bootstrap
+        # Now we can perform the bootstrap
+        req = Lwm2mDelete('/')
+        self.bootstrap_server.send(req)
+        self.assertMsgEqual(Lwm2mDeleted.matching(req)(),
+                            self.bootstrap_server.recv())
+        self.add_server(server_iid=1, security_iid=2,
+                        server_uri='coap://127.0.0.1:%d' % self.serv.get_listen_port(),
+                        lifetime=60)
+        self.perform_bootstrap_finish()
+
+        # And it should register
+        self.assertDemoRegisters(self.serv, lifetime=60, version='1.2')
+
+class BootstrapPackFallbackBlockwiseTest(BootstrapPackTest.Test):
+    def runTest(self):
+        # NOTE: The secure key field is unused,
+        # but it makes the data large enough to require a block transfer
+        pack = self.build_add_server_bp(
+            server_iid=1,
+            security_iid=2,
+            server_uri='coap://127.0.0.1:%d' % self.serv.get_listen_port(),
+            secure_key=random_stuff(102400))
+        pack_data = CBOR.serialize(pack)
+        pack_chunks = [pack_data[i:i + 1024] for i in range(0, len(pack_data), 1024)]
+
+        req = self.assertDemoRequestsBootstrapPack()
+        for seq_num in range(11):
+            # Change response code to induce fallback to the Bootstrap Request
+            self.bootstrap_server.send(Lwm2mResponse.matching(req)(
+                type=coap.Type.ACKNOWLEDGEMENT,
+                code=coap.Code.RES_CHANGED if seq_num == 10 else coap.Code.RES_CONTENT,
+                content=pack_chunks[seq_num],
+                options=[coap.Option.BLOCK2(seq_num=seq_num, has_more=True, block_size=1024), coap.Option.CONTENT_FORMAT(coap.ContentFormat.APPLICATION_LWM2M_SENML_CBOR)]))
+
+            if seq_num != 10:
+                req = self.assertDemoRequestsBootstrapPack()
+                options = req.get_options(coap.Option.BLOCK2)
+                self.assertEqual(len(options), 1)
+                self.assertEqual(options[0].block_size(), 1024)
+                self.assertEqual(options[0].seq_num(), seq_num + 1)
+
+        # Fallback to the Bootstrap Request
+        self.assertDemoRequestsBootstrap(endpoint=DEMO_ENDPOINT_NAME,
+                                         preferred_content_format=coap.ContentFormat.APPLICATION_LWM2M_SENML_CBOR)
+
+        # Now we can perform the bootstrap
         req = Lwm2mDelete('/')
         self.bootstrap_server.send(req)
         self.assertMsgEqual(Lwm2mDeleted.matching(req)(),

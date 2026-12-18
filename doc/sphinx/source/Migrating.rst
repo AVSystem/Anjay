@@ -19,6 +19,12 @@ Migrating from older versions
     information from :doc:`Migrating/MigratingFromAnjay26` etc. is included
     there as well.
 
+Applications that keep credentials in an HSM and are switching to managed
+slots and partitions should also read
+:ref:`Migrating an application with HSM credentials <cf-hsm-legacy-migration>`.
+It covers restoring older persistence data while keeping existing HSM
+references valid.
+
 .. toctree::
    :glob:
    :titlesonly:
@@ -40,3 +46,5 @@ Migrating from older versions
    Migrating/MigratingFromAnjay312
    Migrating/MigratingFromAnjay313
    Migrating/MigratingFromAnjay314
+   Migrating/MigratingFromAnjay315
+   Migrating/MigratingHsmPersistence

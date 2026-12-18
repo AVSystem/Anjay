@@ -11,6 +11,10 @@
 
 #include <inttypes.h>
 
+#ifdef AVS_COMMONS_WITH_AVS_PERSISTENCE
+#    include <anjay/core.h>
+#endif // AVS_COMMONS_WITH_AVS_PERSISTENCE
+
 #include <avsystem/commons/avs_errno.h>
 #include <avsystem/commons/avs_stream_membuf.h>
 
@@ -85,6 +89,7 @@ static avs_error_t start_bootstrap_if_not_already_started(
         if (avs_is_err(err)) {
             return err;
         }
+        anjay_log(INFO, _("Bootstrap transaction started"));
     }
     if (bootstrap_connection.server) {
         anjay->bootstrap.bootstrap_session_token =
@@ -123,6 +128,8 @@ static void abort_bootstrap(anjay_unlocked_t *anjay) {
     if (anjay->bootstrap.in_progress) {
         _anjay_dm_transaction_rollback(anjay);
         anjay->bootstrap.in_progress = false;
+        // Notifications for rolled-back writes must not reach the next attempt.
+        _anjay_notify_clear_queue(&anjay->bootstrap.notification_queue);
         _anjay_conn_session_token_reset(
                 &anjay->bootstrap.bootstrap_session_token,
                 &anjay->session_token_counter);
@@ -722,11 +729,23 @@ validate_bootstrap_configuration(anjay_unlocked_t *anjay,
 static int bootstrap_finish_impl(anjay_unlocked_t *anjay,
                                  anjay_connection_ref_t bootstrap_connection,
                                  int flags) {
-    anjay_log(INFO, _("Bootstrap Sequence finished"));
     anjay->bootstrap.in_progress = false;
     _anjay_conn_session_token_reset(&anjay->bootstrap.bootstrap_session_token,
                                     &anjay->session_token_counter);
-    int retval = _anjay_dm_transaction_finish_without_validation(anjay, 0);
+
+    avs_error_t err = AVS_OK;
+
+#    ifdef AVS_COMMONS_WITH_AVS_PERSISTENCE
+    if (avs_is_err((err = _anjay_persistence_store_state(anjay)))) {
+        anjay_log(ERROR,
+                  _("Committed Bootstrap configuration could not be "
+                    "persisted"));
+    }
+#    endif // AVS_COMMONS_WITH_AVS_PERSISTENCE
+
+    int retval =
+            _anjay_dm_transaction_finish_without_validation(anjay,
+                                                            avs_is_err(err));
     if (retval) {
         anjay_log(
                 WARNING,
@@ -762,7 +781,7 @@ static int bootstrap_finish_impl(anjay_unlocked_t *anjay,
     if (retval) {
         anjay_log(WARNING,
                   _("Bootstrap Finish failed, re-entering bootstrap phase"));
-        avs_error_t err = start_bootstrap_if_not_already_started(
+        err = start_bootstrap_if_not_already_started(
                 anjay, bootstrap_connection, true);
         if (avs_is_err(err) && server_still_active) {
             _anjay_server_on_server_communication_error(
@@ -775,6 +794,7 @@ static int bootstrap_finish_impl(anjay_unlocked_t *anjay,
         }
 #    endif // ANJAY_WITH_CONN_STATUS_API
     } else {
+        anjay_log(INFO, _("Bootstrap Sequence finished"));
 #    ifdef ANJAY_WITH_CONN_STATUS_API
         if (bootstrap_connection.server) {
             _anjay_set_server_connection_status(
@@ -793,7 +813,6 @@ static int bootstrap_finish(anjay_connection_ref_t bootstrap_connection) {
     if (result) {
         return result;
     }
-    anjay_log(INFO, _("Bootstrap Finish received"));
     return bootstrap_finish_impl(anjay, bootstrap_connection,
                                  BOOTSTRAP_FINISH_PERFORM_TIMEOUT
                                          | BOOTSTRAP_FINISH_DISABLE_SERVER);
@@ -976,16 +995,11 @@ static void timeout_bootstrap_finish(avs_sched_t *sched, const void *dummy) {
     (void) dummy;
     anjay_t *anjay_locked = _anjay_get_from_sched(sched);
     ANJAY_MUTEX_LOCK(anjay, anjay_locked);
-    anjay_log(WARNING, _("Bootstrap Finish not received in time - aborting"));
-    // Abort client-initiated-bootstrap entirely. After that,
-    // anjay_all_connections_failed() starts returning true (if the
-    // bootstrap was the only server), which gives the user an
-    // opportunity to react accordingly.
-    anjay_server_info_t *server =
-            _anjay_servers_find_active(anjay, ANJAY_SSID_BOOTSTRAP);
-    if (server) {
-        _anjay_server_on_failure(server, "not reachable");
-    }
+    anjay_log(WARNING, _("Bootstrap Finish not received in time - retrying"));
+    // Preserve the holdoff while rolling back this attempt. Reloading the
+    // servers then refreshes the Bootstrap Server and schedules a retry.
+    anjay->bootstrap.bootstrap_trigger = true;
+    abort_bootstrap(anjay);
     ANJAY_MUTEX_UNLOCK(anjay_locked);
 }
 
@@ -1010,6 +1024,7 @@ static int invoke_action(anjay_connection_ref_t bootstrap_connection,
     // scheduler.
     avs_sched_del(&anjay->bootstrap.finish_timeout_handle);
 
+    const bool already_in_progress = anjay->bootstrap.in_progress;
     int result;
     switch (request->action) {
 #    ifdef ANJAY_WITH_LWM2M11
@@ -1027,12 +1042,16 @@ static int invoke_action(anjay_connection_ref_t bootstrap_connection,
         result = bootstrap_discover(bootstrap_connection, request);
         break;
     case ANJAY_ACTION_BOOTSTRAP_FINISH:
+        anjay_log(INFO, _("Bootstrap Finish received"));
         result = bootstrap_finish(bootstrap_connection);
         break;
     default:
         anjay_log(DEBUG, _("Invalid action for Bootstrap Interface"));
         result = ANJAY_ERR_METHOD_NOT_ALLOWED;
         break;
+    }
+    if (!already_in_progress && anjay->bootstrap.in_progress) {
+        anjay_log(INFO, _("Bootstrap initiated by server request"));
     }
     if (request->action == ANJAY_ACTION_BOOTSTRAP_FINISH) {
         if (!result) {
@@ -1153,14 +1172,15 @@ static void bootstrap_request_response_handler(
             _anjay_server_on_server_communication_error(connection.server,
                                                         avs_errno(AVS_EPROTO));
         } else {
-            anjay_log(INFO,
-                      _("Client-initiated Bootstrap successfully started"));
             if (avs_is_err((err = start_bootstrap_if_not_already_started(
                                     anjay, connection, true)))
                     || avs_is_err((err = schedule_finish_timeout(
                                            anjay, connection)))) {
                 _anjay_server_on_server_communication_error(connection.server,
                                                             err);
+            } else {
+                anjay_log(INFO,
+                          _("Client-initiated Bootstrap successfully started"));
             }
         }
         break;
@@ -1244,6 +1264,8 @@ static void bootstrap_pack_request_response_handler(
                                                           ANJAY_SSID_BOOTSTRAP);
     assert(connection.server || result == AVS_COAP_CLIENT_REQUEST_CANCEL);
     bool destroy_membuf = true;
+    bool bootstrap_fallback = false;
+
     switch (result) {
     case AVS_COAP_CLIENT_REQUEST_PARTIAL_CONTENT:
     case AVS_COAP_CLIENT_REQUEST_OK:
@@ -1254,10 +1276,12 @@ static void bootstrap_pack_request_response_handler(
                               ")"),
                       AVS_COAP_CODE_STRING(response->header.code),
                       AVS_COAP_CODE_STRING(AVS_COAP_CODE_CONTENT));
-            anjay_log(WARNING, _("Bootstrap-pack failed - attempting to fall "
-                                 "back to casual bootstrap"));
-            send_request_bootstrap(anjay, connection, false);
+            anjay_log(WARNING, _("Bootstrap-pack failed"));
+            bootstrap_fallback = true;
         } else {
+            if (!response->payload_offset) {
+                anjay_log(INFO, _("Receiving Bootstrap-Pack"));
+            }
             if (avs_is_err((err = start_bootstrap_if_not_already_started(
                                     anjay, connection, false)))) {
                 _anjay_server_on_server_communication_error(connection.server,
@@ -1269,9 +1293,8 @@ static void bootstrap_pack_request_response_handler(
             if (avs_coap_options_get_content_format(&response->header.options,
                                                     &content_format)) {
                 anjay_log(WARNING,
-                          _("Could not read Bootstrap-Pack Content format, "
-                            "falling back to casual bootstrap"));
-                send_request_bootstrap(anjay, connection, false);
+                          _("Could not read Bootstrap-Pack Content format"));
+                bootstrap_fallback = true;
                 break;
             }
 
@@ -1285,11 +1308,8 @@ static void bootstrap_pack_request_response_handler(
             if (response->payload_offset != (size_t) expected_offset) {
                 anjay_log(ERROR, _("bootstrap_pack_request_response_handler() "
                                    "called in invalid state"));
-                send_request_bootstrap(anjay, connection, false);
+                bootstrap_fallback = true;
                 break;
-            }
-            if (expected_offset == 0) {
-                anjay_log(INFO, _("Bootstrap-pack successfully received"));
             }
             if ((!anjay->bootstrap.pack_membuf
                  && !(anjay->bootstrap.pack_membuf =
@@ -1298,35 +1318,35 @@ static void bootstrap_pack_request_response_handler(
                                                    response->payload,
                                                    response->payload_size))) {
                 _anjay_log_oom();
-                send_request_bootstrap(anjay, connection, false);
+                bootstrap_fallback = true;
             } else if (result == AVS_COAP_CLIENT_REQUEST_PARTIAL_CONTENT) {
                 destroy_membuf = false;
             } else {
+                anjay_log(INFO, _("Bootstrap-Pack successfully received"));
                 anjay_unlocked_input_ctx_t *input_ctx;
                 anjay_uri_path_t uri = MAKE_ROOT_PATH();
                 if (_anjay_input_dynamic_construct_raw(
                             &input_ctx, anjay->bootstrap.pack_membuf,
                             content_format, ANJAY_ACTION_WRITE_COMPOSITE,
                             &uri)) {
-                    anjay_log(WARNING,
-                              _("Creating Bootstrap-Pack input context failed, "
-                                "falling back to casual bootstrap"));
-                    send_request_bootstrap(anjay, connection, false);
+                    anjay_log(
+                            WARNING,
+                            _("Creating Bootstrap-Pack input context failed"));
+                    bootstrap_fallback = true;
                     break;
                 }
 
                 if (write_bootstrap_pack(anjay, input_ctx)) {
                     anjay_log(WARNING,
-                              _("Reading Bootstrap-Pack Content failed, "
-                                "falling back to casual bootstrap"));
-                    send_request_bootstrap(anjay, connection, false);
+                              _("Reading Bootstrap-Pack Content failed"));
+                    bootstrap_fallback = true;
                 } else {
-                    anjay_log(INFO, _("Bootstrap-Pack successfuly read"));
+                    anjay_log(INFO, _("Bootstrap-Pack successfully read"));
                     if (bootstrap_finish(connection)) {
-                        anjay_log(INFO, _("Cannot connect to the server using "
-                                          "Bootstrap-Pack data, falling back "
-                                          "to casual bootstrap"));
-                        send_request_bootstrap(anjay, connection, false);
+                        anjay_log(WARNING,
+                                  _("Could not finish bootstrap using "
+                                    "Bootstrap-Pack data"));
+                        bootstrap_fallback = true;
                     }
                 }
 
@@ -1355,6 +1375,16 @@ static void bootstrap_pack_request_response_handler(
 
     case AVS_COAP_CLIENT_REQUEST_CANCEL:
         break;
+    }
+
+    if (bootstrap_fallback) {
+        anjay_log(INFO, _("Falling back to Bootstrap Request"));
+        if (result == AVS_COAP_CLIENT_REQUEST_PARTIAL_CONTENT) {
+            // Note: this will recursively call this function with
+            // AVS_COAP_CLIENT_REQUEST_CANCEL.
+            avs_coap_exchange_cancel(ctx, exchange_id);
+        }
+        send_request_bootstrap(anjay, connection, false);
     }
 
     if (destroy_membuf) {
@@ -1500,9 +1530,10 @@ static int schedule_request_bootstrap(anjay_unlocked_t *anjay) {
                           anjay->bootstrap.client_initiated_bootstrap_holdoff));
     }
 
+    // Start each holdoff when the retry is scheduled. A previous Bootstrap
+    // transaction may have lasted longer than the next holdoff.
     avs_time_monotonic_t attempt_instant = avs_time_monotonic_add(
-            anjay->bootstrap.client_initiated_bootstrap_last_attempt,
-            anjay->bootstrap.client_initiated_bootstrap_holdoff);
+            now, anjay->bootstrap.client_initiated_bootstrap_holdoff);
     anjay_log(DEBUG, _("Scheduling bootstrap in ") "%s" _(" seconds"),
               AVS_TIME_DURATION_AS_STRING(
                       anjay->bootstrap.client_initiated_bootstrap_holdoff));

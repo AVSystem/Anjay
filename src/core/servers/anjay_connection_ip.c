@@ -124,8 +124,10 @@ static avs_error_t connect_socket(anjay_unlocked_t *anjay,
     avs_error_t err = avs_net_socket_connect(socket, connection->uri.host,
                                              connection->uri.port);
     if (avs_is_err(err)) {
-        anjay_log(ERROR, _("could not connect to ") "%s" _(":") "%s",
-                  connection->uri.host, connection->uri.port);
+        anjay_log(ERROR,
+                  _("could not connect to ") "%s" _(":") "%s" _(": ") "%s",
+                  connection->uri.host, connection->uri.port,
+                  AVS_COAP_STRERROR(err));
         return err;
     }
 

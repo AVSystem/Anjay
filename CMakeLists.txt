@@ -8,7 +8,7 @@
 cmake_minimum_required(VERSION 3.16)
 
 project(anjay C)
-set(ANJAY_VERSION "3.15.2" CACHE STRING "Anjay library version")
+set(ANJAY_VERSION "4.0.0" CACHE STRING "Anjay library version")
 set(ANJAY_BINARY_VERSION 1.0.0)
 
 set(ANJAY_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}")
@@ -162,7 +162,7 @@ if(WITH_LOCAL_AVS_COMMONS)
         set(AVS_COMMONS_COMPONENTS ${AVS_COMMONS_COMPONENTS} unit)
 
         find_program(VALGRIND_EXECUTABLE valgrind)
-        cmake_dependent_option(WITH_VALGRIND "Enable usage of valgrind during unit tests" OFF "VALGRIND_EXECUTABLE" OFF)
+        cmake_dependent_option(WITH_VALGRIND "Enable usage of valgrind during unit and integration tests" OFF "VALGRIND_EXECUTABLE" OFF)
     endif()
     find_package(avs_commons COMPONENTS ${AVS_COMMONS_COMPONENTS} REQUIRED)
 
@@ -208,7 +208,7 @@ else()
 
     message(STATUS "DTLS backend: ${_DTLS_BACKEND_LOWERCASE}")
 
-    if(WITH_MBEDTLS OR WITH_CUSTOM_TLS)
+    if(WITH_MBEDTLS OR WITH_OPENSSL OR WITH_CUSTOM_TLS)
         set(SSL_ERROR_API_DEFAULT ON)
     else()
         set(SSL_ERROR_API_DEFAULT OFF)
@@ -309,6 +309,7 @@ if(DEFINED WITH_MODULE_attr_storage)
 endif()
 
 cmake_dependent_option(WITH_ATTR_STORAGE "Enable automatic attribute storage" ON WITH_AVS_PERSISTENCE OFF)
+cmake_dependent_option(WITH_RESTORE_LEGACY_STATE_API "Enable support for restoring Anjay state from the legacy persistence format" OFF WITH_AVS_PERSISTENCE OFF)
 
 option(WITH_SECURITY_STRUCTURED "Enable support for avs_crypto types in the data model" ON)
 
@@ -404,6 +405,8 @@ add_library(anjay
             src/core/anjay_lwm2m_send.c
             src/core/anjay_lwm2m_send.h
             src/core/anjay_notify.c
+            src/core/anjay_persistence_frame.c
+            src/core/anjay_persistence_frame.h
             src/core/anjay_raw_buffer.c
             src/core/anjay_servers_inactive.h
             src/core/anjay_servers_private.h
@@ -542,6 +545,7 @@ set_property(TARGET anjay APPEND PROPERTY COMPILE_DEFINITIONS "ANJAY_VERSION=\"$
 
 set(ANJAY_WITH_ACCESS_CONTROL "${WITH_ACCESS_CONTROL}")
 set(ANJAY_WITH_ATTR_STORAGE "${WITH_ATTR_STORAGE}")
+set(ANJAY_WITH_RESTORE_LEGACY_STATE_API "${WITH_RESTORE_LEGACY_STATE_API}")
 set(ANJAY_WITH_BOOTSTRAP "${WITH_BOOTSTRAP}")
 set(ANJAY_WITH_BOOTSTRAP_PACK "${WITH_BOOTSTRAP_PACK}")
 set(ANJAY_WITH_COAP_DOWNLOAD "${WITH_COAP_DOWNLOAD}")
@@ -659,6 +663,9 @@ if(WITH_TEST)
                    tests/core/socket_mock.h
                    tests/utils/dm.c
                    tests/utils/dm.h
+                   tests/utils/hsm.c
+                   tests/utils/hsm.h
+                   tests/utils/hsm_mock.h
                    tests/utils/mock_clock.c
                    tests/utils/mock_clock.h
                    tests/utils/mock_dm.c
@@ -725,7 +732,7 @@ if(WITH_TEST)
     if(TARGET avs_commons_check)
         add_dependencies(check avs_commons_check)
     endif()
-    # TODO T2192: rename to avs_coap after migration
+
     if(TARGET avs_coap_check)
         add_dependencies(check avs_coap_check)
     endif()

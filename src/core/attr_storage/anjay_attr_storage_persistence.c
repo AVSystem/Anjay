@@ -281,20 +281,20 @@ static bool is_object_sane(as_object_entry_t *object) {
            && is_instances_list_sane(object->instances);
 }
 
-static bool is_attr_storage_sane(anjay_attr_storage_t *as) {
+static avs_error_t attr_storage_sane(anjay_attr_storage_t *as) {
     int32_t last_oid = -1;
     AVS_LIST(as_object_entry_t) *object_ptr;
     AVS_LIST(as_object_entry_t) object_helper;
     AVS_LIST_DELETABLE_FOREACH_PTR(object_ptr, object_helper, &as->objects) {
         if ((*object_ptr)->oid <= last_oid) {
-            return false;
+            return avs_errno(AVS_EBADMSG);
         }
         last_oid = (*object_ptr)->oid;
         if (!is_object_sane(*object_ptr)) {
-            return false;
+            return avs_errno(AVS_EBADMSG);
         }
     }
-    return true;
+    return AVS_OK;
 }
 
 #    ifdef ANJAY_WITH_LWM2M11
@@ -365,78 +365,142 @@ static avs_error_t clear_nonexistent_entries(anjay_unlocked_t *anjay,
     return AVS_OK;
 }
 
+static void clear_nonexistent_entries_job(avs_sched_t *sched, const void *arg) {
+    (void) arg;
+    anjay_t *anjay_locked = _anjay_get_from_sched(sched);
+    ANJAY_MUTEX_LOCK(anjay, anjay_locked);
+    anjay_attr_storage_t *as = &anjay->attr_storage;
+    if (_anjay_dm_transaction_in_progress(anjay)) {
+        if (AVS_SCHED_DELAYED(anjay->sched, &as->clear_nonexistent_entries_job,
+                              avs_time_duration_from_scalar(5, AVS_TIME_MS),
+                              clear_nonexistent_entries_job, NULL, 0)) {
+            as_log(ERROR,
+                   _("Could not defer clearing nonexistent Attribute Storage "
+                     "entries"));
+        }
+    } else {
+        avs_error_t err = _anjay_attr_storage_transaction_begin(as);
+        if (avs_is_ok(err)) {
+            err = clear_nonexistent_entries(anjay, as);
+            if (avs_is_ok(err)) {
+                _anjay_attr_storage_transaction_commit(as);
+            } else {
+                avs_error_t rollback_err =
+                        _anjay_attr_storage_transaction_rollback(as);
+                if (avs_is_err(rollback_err)) {
+                    as_log(ERROR,
+                           _("Rollback after clearing nonexistent Attribute "
+                             "Storage "
+                             "entries failed"));
+                    err = rollback_err;
+                }
+            }
+        }
+        if (avs_is_err(err)) {
+            as_log(ERROR,
+                   _("Scheduled clearing of nonexistent Attribute Storage "
+                     "entries failed"));
+        }
+    }
+    ANJAY_MUTEX_UNLOCK(anjay_locked);
+}
+
 //// PUBLIC FUNCTIONS //////////////////////////////////////////////////////////
 
 avs_error_t
 _anjay_attr_storage_persist_inner(anjay_attr_storage_t *attr_storage,
-                                  avs_stream_t *out) {
-    avs_persistence_context_t ctx = avs_persistence_store_context_create(out);
+                                  avs_persistence_context_t *persist_ctx) {
     as_persistence_version_t version = AS_PERSISTENCE_VERSION_CURRENT;
     avs_error_t err;
-    (void) (avs_is_err((err = avs_persistence_magic_string(&ctx, MAGIC)))
+    (void) (avs_is_err((err = avs_persistence_magic_string(persist_ctx, MAGIC)))
             || avs_is_err((err = avs_persistence_version(
-                                   &ctx, (uint8_t *) &version,
+                                   persist_ctx, (uint8_t *) &version,
                                    SUPPORTED_VERSIONS_ARRAY,
                                    sizeof(SUPPORTED_VERSIONS_ARRAY))))
-            || avs_is_err(
-                       (err = HANDLE_LIST(object, &ctx, &attr_storage->objects,
-                                          (void *) version))));
+            || avs_is_err((err = HANDLE_LIST(object, persist_ctx,
+                                             &attr_storage->objects,
+                                             (void *) version))));
     return err;
 }
 
-avs_error_t _anjay_attr_storage_restore_inner(anjay_unlocked_t *anjay,
-                                              anjay_attr_storage_t *as,
-                                              avs_stream_t *in) {
+avs_error_t
+_anjay_attr_storage_restore_inner(anjay_attr_storage_t *as,
+                                  avs_persistence_context_t *restore_ctx) {
     _anjay_attr_storage_clear(as);
 
-    avs_persistence_context_t ctx = avs_persistence_restore_context_create(in);
     as_persistence_version_t version = (as_persistence_version_t) 0;
     avs_error_t err;
 
-    if (avs_is_err((err = avs_persistence_magic_string(&ctx, MAGIC)))
+    if (avs_is_err((err = avs_persistence_magic_string(restore_ctx, MAGIC)))
             || avs_is_err((err = avs_persistence_version(
-                                   &ctx, (uint8_t *) &version,
+                                   restore_ctx, (uint8_t *) &version,
                                    SUPPORTED_VERSIONS_ARRAY,
                                    sizeof(SUPPORTED_VERSIONS_ARRAY))))
-            || avs_is_err((err = HANDLE_LIST(object, &ctx, &as->objects,
+            || avs_is_err((err = HANDLE_LIST(object, restore_ctx, &as->objects,
                                              (void *) version)))
-            || avs_is_err((err = (is_attr_storage_sane(as)
-                                          ? AVS_OK
-                                          : avs_errno(AVS_EBADMSG))))
-            || avs_is_err((err = clear_nonexistent_entries(anjay, as)))) {
+            || avs_is_err((err = attr_storage_sane(as)))) {
         _anjay_attr_storage_clear(as);
     }
     return err;
 }
 
-avs_error_t anjay_attr_storage_persist(anjay_t *anjay_locked,
-                                       avs_stream_t *out) {
-    avs_error_t err = avs_errno(AVS_EINVAL);
-    ANJAY_MUTEX_LOCK(anjay, anjay_locked);
-    if (avs_is_ok((err = _anjay_attr_storage_persist_inner(&anjay->attr_storage,
-                                                           out)))) {
+avs_error_t
+_anjay_attr_storage_persist(anjay_unlocked_t *anjay,
+                            avs_persistence_context_t *persist_ctx) {
+    return _anjay_attr_storage_persist_inner(&anjay->attr_storage, persist_ctx);
+}
+
+void _anjay_attr_storage_mark_persisted(anjay_unlocked_t *anjay) {
+    anjay->attr_storage.modified_since_persist = false;
+    as_log(TRACE, _("Attribute Storage state persisted"));
+}
+
+int _anjay_attr_storage_transaction_validate(anjay_attr_storage_t *as) {
+    return avs_is_ok(attr_storage_sane(as)) ? 0 : -1;
+}
+
+avs_error_t
+_anjay_attr_storage_restore(anjay_unlocked_t *anjay,
+                            avs_persistence_context_t *restore_ctx) {
+    avs_error_t err = _anjay_attr_storage_restore_inner(&anjay->attr_storage,
+                                                        restore_ctx);
+    if (avs_is_ok(err)) {
         anjay->attr_storage.modified_since_persist = false;
-        as_log(INFO, _("Attribute Storage state persisted"));
+        as_log(INFO, _("Attribute Storage state restored"));
     }
-    ANJAY_MUTEX_UNLOCK(anjay_locked);
     return err;
 }
 
-avs_error_t anjay_attr_storage_restore(anjay_t *anjay_locked,
-                                       avs_stream_t *in) {
+avs_error_t _anjay_attr_storage_schedule_clear_nonexistent_entries(
+        anjay_unlocked_t *anjay) {
+    if (!anjay->attr_storage.clear_nonexistent_entries_job
+            && AVS_SCHED_NOW(anjay->sched,
+                             &anjay->attr_storage.clear_nonexistent_entries_job,
+                             clear_nonexistent_entries_job, NULL, 0)) {
+        as_log(ERROR,
+               _("Could not schedule clearing nonexistent Attribute Storage "
+                 "entries"));
+        return avs_errno(AVS_ENOMEM);
+    }
+    return AVS_OK;
+}
+
+#    ifdef ANJAY_WITH_RESTORE_LEGACY_STATE_API
+avs_error_t anjay_attr_storage_restore_legacy(anjay_t *anjay_locked,
+                                              avs_stream_t *in) {
+    assert(in);
+    avs_persistence_context_t ctx = avs_persistence_restore_context_create(in);
     avs_error_t err = avs_errno(AVS_EINVAL);
     ANJAY_MUTEX_LOCK(anjay, anjay_locked);
     if (avs_is_ok((err = _anjay_attr_storage_transaction_begin(
                            &anjay->attr_storage)))) {
-        if (avs_is_ok((err = _anjay_attr_storage_restore_inner(
-                               anjay, &anjay->attr_storage, in)))) {
+        err = _anjay_attr_storage_restore(anjay, &ctx);
+        if (avs_is_ok(err)) {
             _anjay_attr_storage_transaction_commit(&anjay->attr_storage);
-            anjay->attr_storage.modified_since_persist = false;
-
-            as_log(INFO, _("Attribute Storage state restored"));
+            err = _anjay_attr_storage_schedule_clear_nonexistent_entries(anjay);
         } else {
             avs_error_t rollback_err = _anjay_attr_storage_transaction_rollback(
-                    anjay, &anjay->attr_storage);
+                    &anjay->attr_storage);
             if (avs_is_err(rollback_err)) {
                 err = rollback_err;
             }
@@ -445,6 +509,7 @@ avs_error_t anjay_attr_storage_restore(anjay_t *anjay_locked,
     ANJAY_MUTEX_UNLOCK(anjay_locked);
     return err;
 }
+#    endif // ANJAY_WITH_RESTORE_LEGACY_STATE_API
 
 #    ifdef ANJAY_TEST
 #        include "tests/core/attr_storage/persistence.c"

@@ -118,10 +118,6 @@ As an example, we'll modify the code from the
 :doc:`../AdvancedTopics/AT-Persistence` tutorial by adding core state
 persistence capability to the application.
 
-As core library's state will be saved and loaded in different order than
-Anjay's pre-implemented objects (which are persisted with ``anjay_*_persist()``
-functions), it is not possible to use a single stream for all purposes. Two
-separate files will be used now.
 
 .. important::
 
@@ -136,7 +132,6 @@ separate files will be used now.
 .. highlight:: c
 .. snippet-source:: examples/commercial-features/CF-CorePersistence/src/main.c
 
-    #define OBJECT_PERSISTENCE_FILENAME "cf-object-persistence.dat"
     #define CORE_PERSISTENCE_FILENAME "cf-core-persistence.dat"
 
 Next, we'll introduce two helper functions for initialization and
@@ -151,8 +146,7 @@ should fall back to normal `anjay_new()
 .. highlight:: c
 .. snippet-source:: examples/commercial-features/CF-CorePersistence/src/main.c
 
-    anjay_t *
-    anjay_new_try_from_core_persistence(const anjay_configuration_t *config) {
+    anjay_t *try_new_from_core_persistence(const anjay_configuration_t *config) {
         avs_log(tutorial, INFO,
                 "Attempting to initialize Anjay from core persistence");
 
@@ -181,7 +175,7 @@ want to resort to default `anjay_delete()
 .. highlight:: c
 .. snippet-source:: examples/commercial-features/CF-CorePersistence/src/main.c
 
-    int anjay_delete_try_with_core_persistence(anjay_t *anjay) {
+    int try_delete_with_core_persistence(anjay_t *anjay) {
         avs_log(tutorial, INFO,
                 "Attempting to shut down Anjay and persist its state");
 
@@ -205,8 +199,8 @@ want to resort to default `anjay_delete()
    It's worth noting that Core Persistence feature doesn't maintain all of the
    information about observations - observation parameters are plain LwM2M
    attributes managed by attribute storage subsystem, thus its state should be
-   persisted too. The relevant code was already implemented in
-   :doc:`../AdvancedTopics/AT-Persistence` tutorial.
+   persisted too. To learn more, go to :doc:`../AdvancedTopics/AT-Persistence`
+   tutorial.
 
 Since registration resumption is allowed in Anjay only in case when security
 context is reused, we'll convert our example to use PSK security mode.
@@ -265,11 +259,22 @@ context is reused, we'll convert our example to use PSK security mode.
    disconnecting, or use other Layer 3/Layer 4 protocol combination which
    doesn't require frequent communication with the server.
 
-Let's use all the functions we have implemented above.
+The example checks for both files before it restores the built-in objects.
+It uses the default object settings if both files are absent.
 
 .. highlight:: c
 .. snippet-source:: examples/commercial-features/CF-CorePersistence/src/main.c
-   :emphasize-lines: 15, 45-50
+   :emphasize-lines: 24-27, 30, 44-53
+
+    static bool persistence_exists(void) {
+        struct stat info;
+        bool file_A_exists = lstat(PERSISTENCE_FILENAME_LOC_A, &info) == 0;
+        bool file_B_exists = lstat(PERSISTENCE_FILENAME_LOC_B, &info) == 0;
+
+        return file_A_exists || file_B_exists;
+    }
+
+    // ...
 
     int main(int argc, char *argv[]) {
         if (argc != 2) {
@@ -279,13 +284,18 @@ Let's use all the functions we have implemented above.
 
         signal(SIGINT, signal_handler);
 
+        persistence_cb_ctx_t ctx = { "PER_CTX" };
         const anjay_configuration_t CONFIG = {
             .endpoint_name = argv[1],
             .in_buffer_size = 4000,
-            .out_buffer_size = 4000
+            .out_buffer_size = 4000,
+            .persistence_open_cb = persistence_open,
+            .persistence_close_cb = persistence_close,
+            .persistence_failure_cb = persistence_failure,
+            .persistence_cb_arg = (void *) &ctx,
         };
 
-        g_anjay = anjay_new_try_from_core_persistence(&CONFIG);
+        g_anjay = try_new_from_core_persistence(&CONFIG);
         if (!g_anjay) {
             avs_log(tutorial, ERROR, "Could not create Anjay object");
             return -1;
@@ -299,26 +309,25 @@ Let's use all the functions we have implemented above.
             goto cleanup;
         }
 
-        int restore_retval = restore_objects_if_possible(g_anjay);
-        if (restore_retval < 0) {
-            goto cleanup;
-        } else if (restore_retval > 0) {
+        if (persistence_exists()) {
+            if (avs_is_err(anjay_persistence_restore_state(g_anjay))) {
+                avs_log(tutorial, ERROR, "Could not restore Anjay state.");
+                goto cleanup;
+            }
+        } else {
+            avs_log(tutorial, INFO,
+                    "No persistence files. Using default settings.");
             initialize_objects_with_default_settings(g_anjay);
         }
 
         result = anjay_event_loop_run(g_anjay,
                                       avs_time_duration_from_scalar(1, AVS_TIME_S));
 
-        int persist_result = persist_objects(g_anjay);
-        if (!result) {
-            result = persist_result;
-        }
-
     cleanup:
         if (result) {
             anjay_delete(g_anjay);
         } else {
-            result = anjay_delete_try_with_core_persistence(g_anjay);
+            result = try_delete_with_core_persistence(g_anjay);
         }
         return result;
     }

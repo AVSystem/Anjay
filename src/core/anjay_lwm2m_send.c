@@ -260,11 +260,13 @@ create_exchange(anjay_unlocked_t *anjay,
             _anjay_batch_acquire(cast_to_const_batch(batch));
     if (!payload_batch) {
         send_log(ERROR, _("could not acquire batch"));
+        return NULL;
     }
 
     AVS_LIST(anjay_send_entry_t) entry =
             AVS_LIST_NEW_ELEMENT(anjay_send_entry_t);
     if (!entry) {
+        _anjay_batch_release(&payload_batch);
         _anjay_log_oom();
         return NULL;
     }

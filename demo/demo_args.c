@@ -15,6 +15,7 @@
 #include <errno.h>
 #include <getopt.h>
 #include <inttypes.h>
+#include <stdlib.h>
 #include <string.h>
 
 #ifndef _WIN32
@@ -112,13 +113,18 @@ static const cmdline_args_t DEFAULT_CMDLINE_ARGS = {
 #endif     // ANJAY_WITH_MODULE_SW_MGMT
 
 #ifdef AVS_COMMONS_STREAM_WITH_FILE
-#    ifdef ANJAY_WITH_ATTR_STORAGE
-    .attr_storage_file = NULL,
-#    endif // ANJAY_WITH_ATTR_STORAGE
+#    if defined(ANJAY_WITH_ATTR_STORAGE) \
+            && defined(ANJAY_WITH_RESTORE_LEGACY_STATE_API)
+    .legacy_attr_storage_file = NULL,
+#    endif // defined(ANJAY_WITH_ATTR_STORAGE) &&
+           // defined(ANJAY_WITH_RESTORE_LEGACY_STATE_API)
 #    ifdef AVS_COMMONS_WITH_AVS_PERSISTENCE
-    .dm_persistence_file = NULL,
-#    endif // AVS_COMMONS_WITH_AVS_PERSISTENCE
-#endif     // AVS_COMMONS_STREAM_WITH_FILE
+    .persistence_dir = NULL,
+#        ifdef ANJAY_WITH_RESTORE_LEGACY_STATE_API
+    .legacy_dm_persistence_file = NULL,
+#        endif // ANJAY_WITH_RESTORE_LEGACY_STATE_API
+#    endif     // AVS_COMMONS_WITH_AVS_PERSISTENCE
+#endif         // AVS_COMMONS_STREAM_WITH_FILE
     .disable_legacy_server_initiated_bootstrap = false,
 #ifdef AVS_COMMONS_STREAM_WITH_FILE
 #endif // AVS_COMMONS_STREAM_WITH_FILE
@@ -160,7 +166,10 @@ static const cmdline_args_t DEFAULT_CMDLINE_ARGS = {
     .enable_self_notify = false,
     .connection_error_is_registration_failure = false,
     .prefer_same_socket_downloads = false,
+    .event_loop_with_error_handling = false
 };
+
+// ANJAY_WITH_EST_ENGINE_SUPPORT
 
 static int parse_security_mode(const char *mode_string,
                                anjay_security_mode_t *out_mode) {
@@ -595,11 +604,14 @@ static void print_help_full(const struct option *options) {
           "with the specified key (provided as hexlified string); must be used "
           "together with --fw-psk-identity" },
 #endif // ANJAY_WITH_MODULE_FW_UPDATE
-#if defined(ANJAY_WITH_ATTR_STORAGE) && defined(AVS_COMMONS_STREAM_WITH_FILE)
+#if defined(ANJAY_WITH_ATTR_STORAGE)                    \
+        && defined(ANJAY_WITH_RESTORE_LEGACY_STATE_API) \
+        && defined(AVS_COMMONS_STREAM_WITH_FILE)
         { 261, "PERSISTENCE_FILE", NULL,
-          "File to load attribute storage data from at startup, and "
-          "store it at shutdown" },
+          "Legacy attribute storage file to import when legacy restore is "
+          "enabled. Requires --persistence-dir" },
 #endif // defined(ANJAY_WITH_ATTR_STORAGE) &&
+       // defined(ANJAY_WITH_RESTORE_LEGACY_STATE_API) &&
        // defined(AVS_COMMONS_STREAM_WITH_FILE)
 #ifdef ANJAY_WITH_MODULE_FACTORY_PROVISIONING
         { 'F', "PROVISIONING_FILE", NULL,
@@ -665,14 +677,15 @@ static void print_help_full(const struct option *options) {
           "Path (file or directory) to use as the trust store for "
           "PKIX verification" },
 #endif // ANJAY_WITH_LWM2M11
-#if defined(AVS_COMMONS_WITH_AVS_PERSISTENCE) \
-        && defined(AVS_COMMONS_STREAM_WITH_FILE)
+#if defined(AVS_COMMONS_WITH_AVS_PERSISTENCE)    \
+        && defined(AVS_COMMONS_STREAM_WITH_FILE) \
+        && defined(ANJAY_WITH_RESTORE_LEGACY_STATE_API)
         { 289, "PERSISTENCE_FILE", NULL,
-          "File to load Server, Security and Access Control object contents at "
-          "startup, and store it at shutdown. Used for OSCORE object and EST "
-          "state persistence too if applicable" },
+          "Legacy data model file to import if current state cannot be "
+          "restored. Requires --persistence-dir" },
 #endif // defined(AVS_COMMONS_WITH_AVS_PERSISTENCE) &&
-       // defined(AVS_COMMONS_STREAM_WITH_FILE)
+       // defined(AVS_COMMONS_STREAM_WITH_FILE) &&
+       // defined(ANJAY_WITH_RESTORE_LEGACY_STATE_API)
 #ifdef ANJAY_WITH_SECURITY_STRUCTURED
         { 298, NULL, NULL,
           "Causes security credentials to be loaded as external security info "
@@ -691,6 +704,7 @@ static void print_help_full(const struct option *options) {
           "details)" },
         { 308, NULL, NULL,
           "Provide key from ASCII string (see -k parameter for more details)" },
+        // ANJAY_WITH_EST_ENGINE_SUPPORT
         { 317, "VERSION", "TLS library default",
           "Minimum (D)TLS version to use." },
 #if defined(ANJAY_WITH_LWM2M11) && defined(WITH_AVS_COAP_TCP)
@@ -883,6 +897,24 @@ static void print_help_full(const struct option *options) {
         { 372, "NETWORK BEARER", "0",
           "Initial Network Bearer, reported by Connectivity Monitoring "
           "object" },
+        { 373, "EVENT LOOP WITH ERROR HANDLING", "0",
+          "Enable event loop with error handling" },
+#if defined(AVS_COMMONS_WITH_AVS_PERSISTENCE) \
+        && defined(AVS_COMMONS_STREAM_WITH_FILE)
+        { 374, "DIRECTORY", NULL,
+          "Directory for automatic full-state persistence. The directory must "
+          "exist. State is stored in state-a and state-b" },
+#endif // defined(AVS_COMMONS_WITH_AVS_PERSISTENCE) &&
+       // defined(AVS_COMMONS_STREAM_WITH_FILE)
+#if defined(ANJAY_WITH_SECURITY_STRUCTURED) \
+        && defined(AVS_COMMONS_WITH_AVS_CRYPTO_PKI_ENGINE)
+        { 375, "ADDRESS", NULL,
+          "Use an existing HSM certificate as an external reference, instead "
+          "of --client-cert-file or --identity. The private key is configured "
+          "separately. This certificate is not imported through "
+          "--hsm-location." },
+#endif // defined(ANJAY_WITH_SECURITY_STRUCTURED) &&
+       // defined(AVS_COMMONS_WITH_AVS_CRYPTO_PKI_ENGINE)
     };
 
     const size_t screen_width = get_screen_width();
@@ -1192,9 +1224,13 @@ int demo_parse_argv(cmdline_args_t *parsed_args, int argc, char *argv[]) {
         { "fw-psk-identity",               required_argument, 0, 259 },
         { "fw-psk-key",                    required_argument, 0, 260 },
 #endif // ANJAY_WITH_MODULE_FW_UPDATE
-#if defined(ANJAY_WITH_ATTR_STORAGE) && defined(AVS_COMMONS_STREAM_WITH_FILE)
-        { "attribute-storage-persistence-file", required_argument, 0, 261 },
-#endif // defined(ANJAY_WITH_ATTR_STORAGE) && defined(AVS_COMMONS_STREAM_WITH_FILE)
+#if defined(ANJAY_WITH_ATTR_STORAGE)                  \
+        && defined(ANJAY_WITH_RESTORE_LEGACY_STATE_API) \
+        && defined(AVS_COMMONS_STREAM_WITH_FILE)
+        { "legacy-attribute-storage-persistence-file", required_argument, 0, 261 },
+#endif // defined(ANJAY_WITH_ATTR_STORAGE) &&
+       // defined(ANJAY_WITH_RESTORE_LEGACY_STATE_API) &&
+       // defined(AVS_COMMONS_STREAM_WITH_FILE)
 #ifdef ANJAY_WITH_MODULE_FACTORY_PROVISIONING
         { "factory-provisioning-file",     required_argument, 0, 'F' },
 #endif // ANJAY_WITH_MODULE_FACTORY_PROVISIONING
@@ -1228,9 +1264,13 @@ int demo_parse_argv(cmdline_args_t *parsed_args, int argc, char *argv[]) {
 #ifdef ANJAY_WITH_LWM2M11
         { "pkix-trust-store",              required_argument, 0, 288 },
 #endif // ANJAY_WITH_LWM2M11
-#if defined(AVS_COMMONS_WITH_AVS_PERSISTENCE) && defined(AVS_COMMONS_STREAM_WITH_FILE)
-        { "dm-persistence-file",           required_argument, 0, 289 },
-#endif // defined(AVS_COMMONS_WITH_AVS_PERSISTENCE) && defined(AVS_COMMONS_STREAM_WITH_FILE)
+#if defined(AVS_COMMONS_WITH_AVS_PERSISTENCE) \
+        && defined(AVS_COMMONS_STREAM_WITH_FILE) \
+        && defined(ANJAY_WITH_RESTORE_LEGACY_STATE_API)
+        { "legacy-dm-persistence-file",    required_argument, 0, 289 },
+#endif // defined(AVS_COMMONS_WITH_AVS_PERSISTENCE) &&
+       // defined(AVS_COMMONS_STREAM_WITH_FILE) &&
+       // defined(ANJAY_WITH_RESTORE_LEGACY_STATE_API)
 #ifdef ANJAY_WITH_SECURITY_STRUCTURED
         { "use-external-security-info",    no_argument,       0, 298 },
 #endif // ANJAY_WITH_SECURITY_STRUCTURED
@@ -1322,6 +1362,15 @@ int demo_parse_argv(cmdline_args_t *parsed_args, int argc, char *argv[]) {
         { "sinr", required_argument, 0, 370 },
         { "lac", required_argument, 0, 371 },
         { "network-bearer", required_argument, 0, 372 },
+        { "event-loop-with-error-handling", no_argument, 0, 373 },
+#if defined(AVS_COMMONS_WITH_AVS_PERSISTENCE) && defined(AVS_COMMONS_STREAM_WITH_FILE)
+        { "persistence-dir",               required_argument, 0, 374 },
+#endif // defined(AVS_COMMONS_WITH_AVS_PERSISTENCE) && defined(AVS_COMMONS_STREAM_WITH_FILE)
+#if defined(ANJAY_WITH_SECURITY_STRUCTURED) \
+        && defined(AVS_COMMONS_WITH_AVS_CRYPTO_PKI_ENGINE)
+        { "cert-engine-address",           required_argument, 0, 375 },
+#endif // defined(ANJAY_WITH_SECURITY_STRUCTURED) &&
+       // defined(AVS_COMMONS_WITH_AVS_CRYPTO_PKI_ENGINE)
         { 0, 0, 0, 0 }
         // clang-format on
     };
@@ -1337,6 +1386,7 @@ int demo_parse_argv(cmdline_args_t *parsed_args, int argc, char *argv[]) {
     const char *cert_path = default_cert_path;
     const char *key_path = default_key_path;
     const char *server_public_key_path = NULL;
+    bool cert_from_engine = false;
 #ifdef ANJAY_WITH_SECURITY_STRUCTURED
     bool use_external_security_info = false;
 #endif // ANJAY_WITH_SECURITY_STRUCTURED
@@ -1715,11 +1765,14 @@ int demo_parse_argv(cmdline_args_t *parsed_args, int argc, char *argv[]) {
             break;
         }
 #endif // ANJAY_WITH_MODULE_FW_UPDATE
-#if defined(ANJAY_WITH_ATTR_STORAGE) && defined(AVS_COMMONS_STREAM_WITH_FILE)
+#if defined(ANJAY_WITH_ATTR_STORAGE)                    \
+        && defined(ANJAY_WITH_RESTORE_LEGACY_STATE_API) \
+        && defined(AVS_COMMONS_STREAM_WITH_FILE)
         case 261:
-            parsed_args->attr_storage_file = optarg;
+            parsed_args->legacy_attr_storage_file = optarg;
             break;
 #endif // defined(ANJAY_WITH_ATTR_STORAGE) &&
+       // defined(ANJAY_WITH_RESTORE_LEGACY_STATE_API) &&
        // defined(AVS_COMMONS_STREAM_WITH_FILE)
 #ifdef ANJAY_WITH_MODULE_FACTORY_PROVISIONING
         case 'F':
@@ -1913,13 +1966,15 @@ int demo_parse_argv(cmdline_args_t *parsed_args, int argc, char *argv[]) {
             parsed_args->pkix_trust_store = optarg;
             break;
 #endif // ANJAY_WITH_LWM2M11
-#if defined(AVS_COMMONS_WITH_AVS_PERSISTENCE) \
-        && defined(AVS_COMMONS_STREAM_WITH_FILE)
+#if defined(AVS_COMMONS_WITH_AVS_PERSISTENCE)    \
+        && defined(AVS_COMMONS_STREAM_WITH_FILE) \
+        && defined(ANJAY_WITH_RESTORE_LEGACY_STATE_API)
         case 289:
-            parsed_args->dm_persistence_file = optarg;
+            parsed_args->legacy_dm_persistence_file = optarg;
             break;
 #endif // defined(AVS_COMMONS_WITH_AVS_PERSISTENCE) &&
-       // defined(AVS_COMMONS_STREAM_WITH_FILE)
+       // defined(AVS_COMMONS_STREAM_WITH_FILE) &&
+       // defined(ANJAY_WITH_RESTORE_LEGACY_STATE_API)
 #ifdef ANJAY_WITH_SECURITY_STRUCTURED
         case 298:
             use_external_security_info = true;
@@ -1974,6 +2029,7 @@ int demo_parse_argv(cmdline_args_t *parsed_args, int argc, char *argv[]) {
             }
             break;
         }
+            // ANJAY_WITH_EST_ENGINE_SUPPORT
         case 317:
             if (parse_tls_version(optarg, &parsed_args->dtls_version)) {
                 goto finish;
@@ -2506,15 +2562,88 @@ int demo_parse_argv(cmdline_args_t *parsed_args, int argc, char *argv[]) {
             }
             break;
         }
+        case 373: {
+            parsed_args->event_loop_with_error_handling = true;
+            break;
+        }
+#if defined(AVS_COMMONS_WITH_AVS_PERSISTENCE) \
+        && defined(AVS_COMMONS_STREAM_WITH_FILE)
+        case 374:
+            parsed_args->persistence_dir = optarg;
+            break;
+#endif // defined(AVS_COMMONS_WITH_AVS_PERSISTENCE) &&
+       // defined(AVS_COMMONS_STREAM_WITH_FILE)
+#if defined(ANJAY_WITH_SECURITY_STRUCTURED) \
+        && defined(AVS_COMMONS_WITH_AVS_CRYPTO_PKI_ENGINE)
+        case 375:
+            if (!*optarg || cert_from_engine) {
+                demo_log(ERROR,
+                         "Expected one non-empty certificate engine address");
+                goto finish;
+            }
+            cert_from_engine = true;
+            parsed_args->connection_args.public_cert =
+                    avs_crypto_certificate_chain_info_from_engine(optarg);
+            break;
+#endif // defined(ANJAY_WITH_SECURITY_STRUCTURED) &&
+       // defined(AVS_COMMONS_WITH_AVS_CRYPTO_PKI_ENGINE)
         case 0:
             goto process;
         }
     }
 process:
+    // ANJAY_WITH_EST_ENGINE_SUPPORT
     if (argc <= 1) {
         print_help_short(argv[0]);
         goto finish;
     }
+
+#if defined(WITH_DEMO_USE_STANDALONE_OBJECTS) \
+        && defined(AVS_COMMONS_STREAM_WITH_FILE)
+#    ifdef AVS_COMMONS_WITH_AVS_PERSISTENCE
+    if (parsed_args->persistence_dir
+#        ifdef ANJAY_WITH_RESTORE_LEGACY_STATE_API
+            || parsed_args->legacy_dm_persistence_file
+#        endif // ANJAY_WITH_RESTORE_LEGACY_STATE_API
+    ) {
+        demo_log(ERROR, "Persistence does not support standalone objects");
+        goto finish;
+    }
+#    endif // AVS_COMMONS_WITH_AVS_PERSISTENCE
+#    if defined(ANJAY_WITH_ATTR_STORAGE) \
+            && defined(ANJAY_WITH_RESTORE_LEGACY_STATE_API)
+    if (parsed_args->legacy_attr_storage_file) {
+        demo_log(ERROR,
+                 "Attribute persistence does not support standalone objects");
+        goto finish;
+    }
+#    endif // defined(ANJAY_WITH_ATTR_STORAGE) &&
+           // defined(ANJAY_WITH_RESTORE_LEGACY_STATE_API)
+#endif     // defined(WITH_DEMO_USE_STANDALONE_OBJECTS) &&
+           // defined(AVS_COMMONS_STREAM_WITH_FILE)
+
+#if defined(AVS_COMMONS_WITH_AVS_PERSISTENCE)    \
+        && defined(AVS_COMMONS_STREAM_WITH_FILE) \
+        && defined(ANJAY_WITH_RESTORE_LEGACY_STATE_API)
+    if (!parsed_args->persistence_dir) {
+        if (parsed_args->legacy_dm_persistence_file) {
+            demo_log(ERROR,
+                     "--legacy-dm-persistence-file requires --persistence-dir");
+            goto finish;
+        }
+
+#    ifdef ANJAY_WITH_ATTR_STORAGE
+        if (parsed_args->legacy_attr_storage_file) {
+            demo_log(ERROR,
+                     "--legacy-attribute-storage-persistence-file requires "
+                     "--persistence-dir");
+            goto finish;
+        }
+#    endif // ANJAY_WITH_ATTR_STORAGE
+    }
+#endif // defined(AVS_COMMONS_WITH_AVS_PERSISTENCE) &&
+       // defined(AVS_COMMONS_STREAM_WITH_FILE) &&
+       // defined(ANJAY_WITH_RESTORE_LEGACY_STATE_API)
 
     retval = 0;
     if (!parsed_args->endpoint_name) {
@@ -2525,11 +2654,7 @@ process:
     if (num_servers == 0
 #ifdef AVS_COMMONS_STREAM_WITH_FILE
 #    ifdef AVS_COMMONS_WITH_AVS_PERSISTENCE
-            && !(parsed_args->dm_persistence_file
-#        ifndef _WIN32
-                 && !access(parsed_args->dm_persistence_file, R_OK)
-#        endif // _WIN32
-                         )
+            && !parsed_args->persistence_dir
 #    endif // AVS_COMMONS_WITH_AVS_PERSISTENCE
 #    ifdef ANJAY_WITH_MODULE_FACTORY_PROVISIONING
             && !parsed_args->provisioning_file
@@ -2553,6 +2678,18 @@ process:
     identity_set =
             !!parsed_args->connection_args.public_cert_or_psk_identity_size;
     key_set = !!parsed_args->connection_args.private_cert_or_psk_key_size;
+    if (cert_from_engine
+            && (identity_set || cert_path != default_cert_path
+                || (parsed_args->connection_args.security_mode
+                            != ANJAY_SECURITY_CERTIFICATE
+                    && parsed_args->connection_args.security_mode
+                               != ANJAY_SECURITY_EST))) {
+        demo_log(ERROR,
+                 "An engine certificate requires certificate or EST mode "
+                 "and cannot be combined with another certificate source");
+        retval = -1;
+        goto finish;
+    }
     if ((identity_set && (cert_path != default_cert_path))
             || (key_set && (key_path != default_key_path))) {
         demo_log(ERROR, "Certificate information cannot be loaded both from "
@@ -2599,38 +2736,50 @@ process:
                        == ANJAY_SECURITY_CERTIFICATE
                || parsed_args->connection_args.security_mode
                           == ANJAY_SECURITY_EST) {
-        if (identity_set ^ key_set) {
+        if ((identity_set ^ key_set) && !cert_from_engine) {
             demo_log(ERROR, "Setting public cert but not private cert (and "
                             "other way around) makes little sense");
             retval = -1;
         } else if (!identity_set) {
 #ifdef ANJAY_WITH_SECURITY_STRUCTURED
             if (use_external_security_info) {
-                parsed_args->connection_args.public_cert =
-                        avs_crypto_certificate_chain_info_from_file(cert_path);
+                if (!cert_from_engine) {
+                    parsed_args->connection_args.public_cert =
+                            avs_crypto_certificate_chain_info_from_file(
+                                    cert_path);
+                }
                 parsed_args->connection_args.private_key =
-                        avs_crypto_private_key_info_from_file(key_path, NULL);
+                        key_set ? avs_crypto_private_key_info_from_buffer(
+                                          parsed_args->connection_args
+                                                  .private_cert_or_psk_key,
+                                          parsed_args->connection_args
+                                                  .private_cert_or_psk_key_size,
+                                          NULL)
+                                : avs_crypto_private_key_info_from_file(
+                                          key_path, NULL);
             } else
 #endif // ANJAY_WITH_SECURITY_STRUCTURED
             {
-                if (load_buffer_from_file(
-                            parsed_args,
-                            &parsed_args->connection_args
-                                     .public_cert_or_psk_identity,
-                            &parsed_args->connection_args
-                                     .public_cert_or_psk_identity_size,
-                            cert_path)) {
+                if (!cert_from_engine
+                        && load_buffer_from_file(
+                                   parsed_args,
+                                   &parsed_args->connection_args
+                                            .public_cert_or_psk_identity,
+                                   &parsed_args->connection_args
+                                            .public_cert_or_psk_identity_size,
+                                   cert_path)) {
                     demo_log(ERROR, "Could not load certificate from %s",
                              cert_path);
                     retval = -1;
                 }
-                if (load_buffer_from_file(
-                            parsed_args,
-                            &parsed_args->connection_args
-                                     .private_cert_or_psk_key,
-                            &parsed_args->connection_args
-                                     .private_cert_or_psk_key_size,
-                            key_path)) {
+                if (!key_set
+                        && load_buffer_from_file(
+                                   parsed_args,
+                                   &parsed_args->connection_args
+                                            .private_cert_or_psk_key,
+                                   &parsed_args->connection_args
+                                            .private_cert_or_psk_key_size,
+                                   key_path)) {
                     demo_log(ERROR, "Could not load private key from %s",
                              key_path);
                     retval = -1;
@@ -2678,6 +2827,7 @@ process:
 #endif // ANJAY_WITH_MODULE_FW_UPDATE
 finish:
     if (retval) {
+        // ANJAY_WITH_EST_ENGINE_SUPPORT
         AVS_LIST_CLEAR(&parsed_args->allocated_buffers);
 #ifdef ANJAY_WITH_MODULE_ACCESS_CONTROL
         AVS_LIST_CLEAR(&parsed_args->access_entries);

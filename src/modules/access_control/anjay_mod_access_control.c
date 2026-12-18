@@ -13,6 +13,9 @@
 
 #    include <inttypes.h>
 
+#    include <anjay_modules/anjay_dm_utils.h>
+#    include <anjay_modules/anjay_utils_core.h>
+
 #    include "anjay_mod_access_control.h"
 
 VISIBILITY_SOURCE_BEGIN
@@ -331,8 +334,15 @@ int anjay_access_control_set_acl(anjay_t *anjay_locked,
         ac_log(ERROR,
                _("cannot set ACL: only Create permission makes sense for "
                  "creation instance"));
+    } else if (_anjay_dm_transaction_in_progress(anjay)) {
+        ac_log(ERROR, _("transaction is active"));
     } else {
         result = set_acl(anjay, access_control, oid, iid, ssid, access_mask);
+#    ifdef AVS_COMMONS_WITH_AVS_PERSISTENCE
+        if (!result) {
+            result = _anjay_persistence_schedule_store_state(anjay);
+#    endif // AVS_COMMONS_WITH_AVS_PERSISTENCE
+        }
     }
     ANJAY_MUTEX_UNLOCK(anjay_locked);
     return result;
@@ -413,9 +423,16 @@ int anjay_access_control_set_owner(anjay_t *anjay_locked,
     access_control_t *ac = _anjay_access_control_get(anjay);
     if (!ac) {
         ac_log(ERROR, _("Access Control not installed in this Anjay object"));
+    } else if (_anjay_dm_transaction_in_progress(anjay)) {
+        ac_log(ERROR, _("transaction is active"));
     } else {
         result = ac_set_owner_unlocked(anjay, ac, target_oid, target_iid,
                                        owner_ssid, inout_acl_iid);
+#    ifdef AVS_COMMONS_WITH_AVS_PERSISTENCE
+        if (!result) {
+            result = _anjay_persistence_schedule_store_state(anjay);
+#    endif // AVS_COMMONS_WITH_AVS_PERSISTENCE
+        }
     }
     ANJAY_MUTEX_UNLOCK(anjay_locked);
     return result;

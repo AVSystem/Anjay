@@ -120,6 +120,8 @@ Anjay will automatically try to connect to the LwM2M Bootstrap Server if it
 does not have a LwM2M Server configured in the data model, or if the connection
 to the LwM2M Server has failed.
 
+.. _bs_timeout:
+
 The Bootstrap Procedure is considered failed if a LwM2M Client does not receive
 the "Bootstrap-Finish" operation after the last received Bootstrap-Server command
 in a certain period. The LwM2M Specification suggest setting it to the
@@ -161,8 +163,8 @@ increased exponentially, capping at `ANJAY_MAX_HOLDOFF_TIME <../api/api_generate
 There is also `ANJAY_HOLDOFF_JITTER_RANDOM_FACTOR <api/api_generated/define_anjay__config_8h_1ac7870c809a27c09fd2e9d334bdb7956c.html#c.ANJAY_HOLDOFF_JITTER_RANDOM_FACTOR>`_
 option which introduces jitter to prevent multiple clients from bootstrapping simultaneously. This value has no corresponding resource in the data model.
 
-Bootstrap data validation
-^^^^^^^^^^^^^^^^^^^^^^^^^
+Bootstrap data validation and error handling
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 There are several potential issues with data privisioned by LwM2M Bootstrap Server to Anjay.
 Different data integrity and correctness validation is possible and is performed at different moments:
@@ -190,6 +192,7 @@ Different data integrity and correctness validation is possible and is performed
    the provisioned server hostname via DNS.
 
    Error detected at this level will cause re-bootstrapping with regards to Bootstrap Holdoff timer.
+ - :ref:`Bootstrap Timeout <bs_timeout>` will cause re-bootstrapping with regards to Bootstrap Holdoff timer.
 
 
 Coiote LwM2M Server

@@ -15,3 +15,4 @@ Migrating from Anjay 3.13
 
 .. include:: _includes/IncludeFrom313.rst
 .. include:: _includes/IncludeFrom314.rst
+.. include:: _includes/IncludeFrom315.rst

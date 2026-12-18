@@ -134,7 +134,9 @@ typedef struct {
     anjay_t *anjay;
     AVS_LIST(sec_instance_t) instances;
     AVS_LIST(sec_instance_t) saved_instances;
+    // used for transactions and persistence
     bool modified_since_persist;
+    // used only for transactions
     bool saved_modified_since_persist;
     bool in_transaction;
 #ifdef ANJAY_WITH_MODULE_SECURITY_ENGINE_SUPPORT

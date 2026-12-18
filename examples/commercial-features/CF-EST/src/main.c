@@ -1,14 +1,26 @@
+#define _POSIX_C_SOURCE 200809L
 #include <anjay/anjay.h>
-#include <anjay/attr_storage.h>
 #include <anjay/security.h>
 #include <anjay/server.h>
 #include <avsystem/commons/avs_log.h>
 #include <avsystem/commons/avs_stream_file.h>
 
+#include <assert.h>
 #include <errno.h>
+#include <fcntl.h>
+#include <libgen.h>
 #include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <unistd.h>
+
+#include <avsystem/commons/avs_errno_map.h>
+
+typedef struct persistence_cb_ctx {
+    char magic_marker[8];
+} persistence_cb_ctx_t;
 
 static anjay_t *volatile g_anjay;
 
@@ -18,109 +30,124 @@ void signal_handler(int signum) {
     }
 }
 
-#define PERSISTENCE_FILENAME "anjay-est-persistence.dat"
+#define PERSISTENCE_FILENAME_LOC_A "anjay-est-persistence-a.dat"
+#define PERSISTENCE_FILENAME_LOC_B "anjay-est-persistence-b.dat"
 
-int persist_objects_if_necessary(anjay_t *anjay) {
-    if ((!anjay_security_object_is_modified(anjay)
-         && !anjay_server_object_is_modified(anjay)
-         && !anjay_attr_storage_is_modified(anjay))
-            || !anjay_est_state_is_ready_for_persistence(anjay)) {
-        avs_log(tutorial, INFO,
-                "Persistence not necessary - NOT persisting objects");
-        return 0;
-    }
+static bool persistence_exists(void) {
+    struct stat info;
+    bool file_A_exists = lstat(PERSISTENCE_FILENAME_LOC_A, &info) == 0;
+    bool file_B_exists = lstat(PERSISTENCE_FILENAME_LOC_B, &info) == 0;
 
-    avs_log(tutorial, INFO, "Persisting objects to %s", PERSISTENCE_FILENAME);
-
-    avs_stream_t *file_stream =
-            avs_stream_file_create(PERSISTENCE_FILENAME, AVS_STREAM_FILE_WRITE);
-
-    if (!file_stream) {
-        avs_log(tutorial, ERROR, "Could not open file for writing");
-        return -1;
-    }
-
-    int result = -1;
-
-    if (avs_is_err(anjay_security_object_persist(anjay, file_stream))) {
-        avs_log(tutorial, ERROR, "Could not persist Security Object");
-        goto finish;
-    }
-
-    if (avs_is_err(anjay_server_object_persist(anjay, file_stream))) {
-        avs_log(tutorial, ERROR, "Could not persist Server Object");
-        goto finish;
-    }
-
-    if (avs_is_err(anjay_attr_storage_persist(anjay, file_stream))) {
-        avs_log(tutorial, ERROR, "Could not persist LwM2M attribute storage");
-        goto finish;
-    }
-
-    if (avs_is_err(anjay_est_state_persist(anjay, file_stream))) {
-        avs_log(tutorial, ERROR, "Could not persist EST state");
-        goto finish;
-    }
-
-    result = 0;
-finish:
-    avs_stream_cleanup(&file_stream);
-    return result;
+    return file_A_exists || file_B_exists;
 }
 
-int restore_objects_if_possible(anjay_t *anjay) {
-    avs_log(tutorial, INFO, "Attempting to restore objects from persistence");
-    int result;
+static avs_error_t persistence_open(void *arg,
+                                    anjay_persistence_location_t location,
+                                    anjay_persistence_open_mode_t mode,
+                                    avs_stream_t **out_stream) {
+    assert(mode == ANJAY_PERSISTENCE_OPEN_WRITE_TRUNCATE
+           || mode == ANJAY_PERSISTENCE_OPEN_READ);
+    assert(location == ANJAY_PERSISTENCE_LOCATION_A
+           || location == ANJAY_PERSISTENCE_LOCATION_B);
 
-    errno = 0;
-    if ((result = access(PERSISTENCE_FILENAME, F_OK))) {
-        switch (errno) {
-        case ENOENT:
-        case ENOTDIR:
-            // no persistence file means there is nothing to restore
-            return 1;
-        default:
-            // some other unpredicted error
-            return result;
+    bool sync_required = false;
+
+    // We assume that:
+    // - the file is not removed or renamed between the call to faccessat() and
+    //   the call to fopen(),
+    // - path doesn't contain any symlinks
+    if (faccessat(AT_FDCWD,
+                  location == ANJAY_PERSISTENCE_LOCATION_A
+                          ? PERSISTENCE_FILENAME_LOC_A
+                          : PERSISTENCE_FILENAME_LOC_B,
+                  F_OK, AT_EACCESS)) {
+        if (mode == ANJAY_PERSISTENCE_OPEN_WRITE_TRUNCATE) {
+            // The file will have to be created so a directory sync is required
+            sync_required = true;
+        } else {
+            return avs_errno(avs_map_errno(errno));
         }
-    } else if ((result = access(PERSISTENCE_FILENAME, R_OK))) {
-        // most likely file is just not readable
-        return result;
     }
 
-    avs_stream_t *file_stream =
-            avs_stream_file_create(PERSISTENCE_FILENAME, AVS_STREAM_FILE_READ);
+    persistence_cb_ctx_t *ctx = (persistence_cb_ctx_t *) arg;
+    avs_log(tutorial, INFO, "Persistence open called %s",
+            ctx ? ctx->magic_marker : "");
+    *out_stream =
+            avs_stream_file_create(location == ANJAY_PERSISTENCE_LOCATION_A
+                                           ? PERSISTENCE_FILENAME_LOC_A
+                                           : PERSISTENCE_FILENAME_LOC_B,
+                                   mode == ANJAY_PERSISTENCE_OPEN_WRITE_TRUNCATE
+                                           ? AVS_STREAM_FILE_WRITE
+                                           : AVS_STREAM_FILE_READ);
+    avs_error_t err = *out_stream ? AVS_OK : avs_errno(AVS_EIO);
 
-    if (!file_stream) {
-        return -1;
+    if (avs_is_err(err)) {
+        avs_log(tutorial, ERROR, "Failed to create file stream");
+        return err;
     }
 
-    result = -1;
+    avs_log(tutorial, INFO, "out_stream created %p", (void *) *out_stream);
 
-    if (avs_is_err(anjay_security_object_restore(anjay, file_stream))) {
-        avs_log(tutorial, ERROR, "Could not restore Security Object");
-        goto finish;
+    if (!sync_required) {
+        return AVS_OK;
     }
 
-    if (avs_is_err(anjay_server_object_restore(anjay, file_stream))) {
-        avs_log(tutorial, ERROR, "Could not restore Server Object");
-        goto finish;
+    // We assume that the path doesn't contain any symlinks, so syncing the
+    // parent directory is sufficient to ensure the file's creation is durable
+    char path_copy[sizeof(PERSISTENCE_FILENAME_LOC_A)];
+    strcpy(path_copy,
+           (location == ANJAY_PERSISTENCE_LOCATION_A)
+                   ? PERSISTENCE_FILENAME_LOC_A
+                   : PERSISTENCE_FILENAME_LOC_B);
+
+    int dirfd = open(dirname(path_copy), O_RDONLY);
+
+    if (dirfd < 0) {
+        goto fail;
     }
 
-    if (avs_is_err(anjay_attr_storage_restore(anjay, file_stream))) {
-        avs_log(tutorial, ERROR, "Could not restore LwM2M attribute storage");
-        goto finish;
+    if (fsync(dirfd)) {
+        int save_errno = errno;
+        close(dirfd);
+        errno = save_errno;
+        goto fail;
     }
 
-    if (avs_is_err(anjay_est_state_restore(anjay, file_stream))) {
-        avs_log(tutorial, ERROR, "Could not restore EST state");
-        goto finish;
+    if (close(dirfd)) {
+        goto fail;
+    }
+    return AVS_OK;
+fail:
+    err = avs_errno(avs_map_errno(errno));
+    avs_log(tutorial, ERROR, "Error during file directory synchronization");
+    avs_stream_cleanup(out_stream);
+    return err;
+}
+
+static avs_error_t persistence_close(void *arg, avs_stream_t *stream) {
+    assert(stream);
+    FILE *file;
+    avs_error_t err = AVS_OK;
+
+    persistence_cb_ctx_t *ctx = (persistence_cb_ctx_t *) arg;
+    avs_log(tutorial, INFO, "Persistence close called, stream %p %s",
+            (void *) stream, ctx ? ctx->magic_marker : "");
+
+    err = avs_stream_file_get_file_pointer(stream, &file);
+
+    if (avs_is_ok(err)) {
+        if (fflush(file)) {
+            err = avs_errno(avs_map_errno(errno));
+        }
+
+        if (fsync(fileno(file))) {
+            err = avs_errno(avs_map_errno(errno));
+        }
     }
 
-    result = 0;
-finish:
-    avs_stream_cleanup(&file_stream);
-    return result;
+    avs_error_t cleanup_err = avs_stream_cleanup(&stream);
+
+    return avs_is_err(cleanup_err) ? cleanup_err : err;
 }
 
 static int
@@ -196,6 +223,12 @@ cleanup:
     return result;
 }
 
+static void persistence_failure(void *arg) {
+    (void) arg;
+    avs_log(tutorial, ERROR, "Persistence failed. Shutting down the client.");
+    exit(EXIT_FAILURE);
+}
+
 int main(int argc, char *argv[]) {
     if (argc != 2) {
         avs_log(tutorial, ERROR, "usage: %s ENDPOINT_NAME", argv[0]);
@@ -204,10 +237,15 @@ int main(int argc, char *argv[]) {
 
     signal(SIGINT, signal_handler);
 
+    persistence_cb_ctx_t ctx = { "PER_CTX" };
     const anjay_configuration_t CONFIG = {
         .endpoint_name = argv[1],
         .in_buffer_size = 4000,
         .out_buffer_size = 4000,
+        .persistence_open_cb = persistence_open,
+        .persistence_close_cb = persistence_close,
+        .persistence_failure_cb = persistence_failure,
+        .persistence_cb_arg = (void *) &ctx,
 
         .trust_store_certs = avs_crypto_certificate_chain_info_from_file(
                 "/etc/ssl/certs/ca-certificates.crt"),
@@ -226,29 +264,28 @@ int main(int argc, char *argv[]) {
         return -1;
     }
 
-    int result = 0;
+    int result = -1;
     // Setup necessary objects
     if (anjay_security_object_install(g_anjay)
             || anjay_server_object_install(g_anjay)) {
-        result = -1;
         goto cleanup;
     }
 
-    int restore_retval = restore_objects_if_possible(g_anjay);
-    if (restore_retval < 0
-            || (restore_retval > 0
-                && initialize_objects_with_default_settings(g_anjay))) {
-        result = -1;
-        goto cleanup;
+    if (persistence_exists()) {
+        if (avs_is_err(anjay_persistence_restore_state(g_anjay))) {
+            avs_log(tutorial, ERROR, "Could not restore Anjay state.");
+            goto cleanup;
+        }
+    } else {
+        avs_log(tutorial, INFO,
+                "No persistence files. Using default settings.");
+        if (initialize_objects_with_default_settings(g_anjay)) {
+            goto cleanup;
+        }
     }
 
     result = anjay_event_loop_run(g_anjay,
                                   avs_time_duration_from_scalar(1, AVS_TIME_S));
-
-    int persist_result = persist_objects_if_necessary(g_anjay);
-    if (!result) {
-        result = persist_result;
-    }
 
 cleanup:
     anjay_delete(g_anjay);

@@ -13,6 +13,27 @@
 
 #include "tests/utils/utils.h"
 
+static avs_error_t persist_server(anjay_t *anjay_locked, avs_stream_t *stream) {
+    avs_persistence_context_t ctx =
+            avs_persistence_store_context_create(stream);
+    avs_error_t err;
+    ANJAY_MUTEX_LOCK(anjay, anjay_locked);
+    err = _anjay_server_object_persist(anjay, &ctx);
+    if (avs_is_ok(err)) {
+        _anjay_server_object_mark_persisted(anjay);
+    }
+    ANJAY_MUTEX_UNLOCK(anjay_locked);
+    return err;
+}
+
+static bool server_is_modified(anjay_t *anjay_locked) {
+    bool result;
+    ANJAY_MUTEX_LOCK(anjay, anjay_locked);
+    result = _anjay_server_object_is_modified(anjay);
+    ANJAY_MUTEX_UNLOCK(anjay_locked);
+    return result;
+}
+
 static const anjay_configuration_t CONFIG = {
     .endpoint_name = "test"
 };
@@ -107,10 +128,9 @@ static void assert_instances_equal(const server_instance_t *a,
 AVS_UNIT_TEST(server_persistence, empty_store_restore) {
     SCOPED_SERVER_PERSISTENCE_TEST_ENV(env);
     AVS_UNIT_ASSERT_EQUAL(0, AVS_LIST_SIZE(env->stored_repr->instances));
-    AVS_UNIT_ASSERT_SUCCESS(
-            anjay_server_object_persist(env->anjay_stored, env->stream));
-    AVS_UNIT_ASSERT_SUCCESS(
-            anjay_server_object_restore(env->anjay_restored, env->stream));
+    AVS_UNIT_ASSERT_SUCCESS(persist_server(env->anjay_stored, env->stream));
+    AVS_UNIT_ASSERT_SUCCESS(anjay_server_object_restore_legacy(
+            env->anjay_restored, env->stream));
     AVS_UNIT_ASSERT_EQUAL(0, AVS_LIST_SIZE(env->restored_repr->instances));
 }
 
@@ -136,8 +156,8 @@ AVS_UNIT_TEST(server_persistence, nonempty_store_restore_version_1) {
     AVS_UNIT_ASSERT_SUCCESS(avs_stream_write(
             env->stream, persisted_binary, persisted_binary_size));
 
-    AVS_UNIT_ASSERT_SUCCESS(
-            anjay_server_object_restore(env->anjay_restored, env->stream));
+    AVS_UNIT_ASSERT_SUCCESS(anjay_server_object_restore_legacy(
+            env->anjay_restored, env->stream));
     AVS_UNIT_ASSERT_EQUAL(1, AVS_LIST_SIZE(env->restored_repr->instances));
     const server_instance_t expected_server_instance = {
         .iid = 1,
@@ -200,10 +220,9 @@ AVS_UNIT_TEST(server_persistence, nonempty_store_restore) {
     anjay_iid_t iid = 1;
     AVS_UNIT_ASSERT_SUCCESS(anjay_server_object_add_instance(
             env->anjay_stored, &instance, &iid));
-    AVS_UNIT_ASSERT_SUCCESS(
-            anjay_server_object_persist(env->anjay_stored, env->stream));
-    AVS_UNIT_ASSERT_SUCCESS(
-            anjay_server_object_restore(env->anjay_restored, env->stream));
+    AVS_UNIT_ASSERT_SUCCESS(persist_server(env->anjay_stored, env->stream));
+    AVS_UNIT_ASSERT_SUCCESS(anjay_server_object_restore_legacy(
+            env->anjay_restored, env->stream));
     AVS_UNIT_ASSERT_EQUAL(1, AVS_LIST_SIZE(env->restored_repr->instances));
     const server_instance_t expected_server_instance = {
         .iid = 1,
@@ -256,7 +275,7 @@ AVS_UNIT_TEST(server_persistence, nonempty_store_restore) {
 AVS_UNIT_TEST(server_persistence, modification_flag_add_instance) {
     SCOPED_SERVER_PERSISTENCE_TEST_ENV(env);
     /* At the beginning server object is not modified */
-    AVS_UNIT_ASSERT_FALSE(anjay_server_object_is_modified(env->anjay_stored));
+    AVS_UNIT_ASSERT_FALSE(server_is_modified(env->anjay_stored));
     /* Invalid instance does not change the modification flag */
     anjay_iid_t iid = ANJAY_ID_INVALID;
     const anjay_server_instance_t invalid_instance = {
@@ -264,12 +283,12 @@ AVS_UNIT_TEST(server_persistence, modification_flag_add_instance) {
     };
     AVS_UNIT_ASSERT_FAILED(anjay_server_object_add_instance(
             env->anjay_stored, &invalid_instance, &iid));
-    AVS_UNIT_ASSERT_FALSE(anjay_server_object_is_modified(env->anjay_stored));
+    AVS_UNIT_ASSERT_FALSE(server_is_modified(env->anjay_stored));
     /* Same thing applies if the flag already was set to true */
     _anjay_serv_mark_modified(_anjay_serv_get(env->stored));
     AVS_UNIT_ASSERT_FAILED(anjay_server_object_add_instance(
             env->anjay_stored, &invalid_instance, &iid));
-    AVS_UNIT_ASSERT_TRUE(anjay_server_object_is_modified(env->anjay_stored));
+    AVS_UNIT_ASSERT_TRUE(server_is_modified(env->anjay_stored));
     _anjay_serv_clear_modified(_anjay_serv_get(env->stored));
 
     const anjay_server_instance_t instance = {
@@ -284,14 +303,14 @@ AVS_UNIT_TEST(server_persistence, modification_flag_add_instance) {
     /* And valid instance does change the flag */
     AVS_UNIT_ASSERT_SUCCESS(anjay_server_object_add_instance(
             env->anjay_stored, &instance, &iid));
-    AVS_UNIT_ASSERT_TRUE(anjay_server_object_is_modified(env->anjay_stored));
+    AVS_UNIT_ASSERT_TRUE(server_is_modified(env->anjay_stored));
 }
 
 AVS_UNIT_TEST(server_persistence, modification_flag_purge) {
     SCOPED_SERVER_PERSISTENCE_TEST_ENV(env);
     /* Purged object remains unmodified after purge */
-    anjay_server_object_purge(env->anjay_stored);
-    AVS_UNIT_ASSERT_FALSE(anjay_server_object_is_modified(env->anjay_stored));
+    AVS_UNIT_ASSERT_SUCCESS(anjay_server_object_purge(env->anjay_stored));
+    AVS_UNIT_ASSERT_FALSE(server_is_modified(env->anjay_stored));
 
     anjay_iid_t iid = ANJAY_ID_INVALID;
     const anjay_server_instance_t instance = {
@@ -305,10 +324,10 @@ AVS_UNIT_TEST(server_persistence, modification_flag_purge) {
     };
     AVS_UNIT_ASSERT_SUCCESS(anjay_server_object_add_instance(
             env->anjay_stored, &instance, &iid));
-    AVS_UNIT_ASSERT_TRUE(anjay_server_object_is_modified(env->anjay_stored));
+    AVS_UNIT_ASSERT_TRUE(server_is_modified(env->anjay_stored));
     /* Simulate persistence operation. */
     _anjay_serv_clear_modified(_anjay_serv_get(env->stored));
-    AVS_UNIT_ASSERT_FALSE(anjay_server_object_is_modified(env->anjay_stored));
-    anjay_server_object_purge(env->anjay_stored);
-    AVS_UNIT_ASSERT_TRUE(anjay_server_object_is_modified(env->anjay_stored));
+    AVS_UNIT_ASSERT_FALSE(server_is_modified(env->anjay_stored));
+    AVS_UNIT_ASSERT_SUCCESS(anjay_server_object_purge(env->anjay_stored));
+    AVS_UNIT_ASSERT_TRUE(server_is_modified(env->anjay_stored));
 }

@@ -11,10 +11,13 @@
 #define SECURITY_SECURITY_H
 #include <anjay_init.h>
 
+#include <anjay/core.h>
 #include <anjay/security.h>
 
 #include <anjay_modules/anjay_raw_buffer.h>
 #include <anjay_modules/dm/anjay_modules.h>
+
+#include <avsystem/commons/avs_persistence.h>
 
 VISIBILITY_PRIVATE_HEADER_BEGIN
 
@@ -25,6 +28,11 @@ typedef enum {
     SEC_RES_PK_OR_IDENTITY = 3,
     SEC_RES_SERVER_PK = 4,
     SEC_RES_SECRET_KEY = 5,
+    // These IDs are also needed to read persistence without SMS support.
+    SEC_RES_SMS_SECURITY_MODE = 6,
+    SEC_RES_SMS_BINDING_KEY_PARAMS = 7,
+    SEC_RES_SMS_BINDING_SECRET_KEYS = 8,
+    SEC_RES_SERVER_SMS_NUMBER = 9,
     SEC_RES_SHORT_SERVER_ID = 10,
     SEC_RES_CLIENT_HOLD_OFF_TIME = 11,
     SEC_RES_BOOTSTRAP_TIMEOUT = 12,
@@ -45,7 +53,6 @@ typedef struct {
 typedef enum {
     SEC_KEY_AS_DATA,
     SEC_KEY_AS_KEY_EXTERNAL,
-    SEC_KEY_AS_KEY_OWNED
 } sec_key_or_data_type_t;
 
 typedef struct sec_key_or_data_struct sec_key_or_data_t;
@@ -53,15 +60,16 @@ struct sec_key_or_data_struct {
     sec_key_or_data_type_t type;
     union {
         anjay_raw_buffer_t data;
-#if defined(ANJAY_WITH_SECURITY_STRUCTURED)
+#ifdef ANJAY_WITH_SECURITY_STRUCTURED
         struct {
             avs_crypto_security_info_union_t info;
             void *heap_buf;
         } key;
-#endif /* defined(ANJAY_WITH_SECURITY_STRUCTURED) || \
-          defined(ANJAY_WITH_MODULE_SECURITY_ENGINE_SUPPORT) */
+#endif // ANJAY_WITH_SECURITY_STRUCTURED
     } value;
 
+    // HSM queries use the same links, but have no shared heap allocation.
+    //
     // HERE GOES MAGIC.
     //
     // sec_key_or_data_t is, in a way, semantically something like a
@@ -118,7 +126,9 @@ typedef struct {
     const anjay_unlocked_dm_object_def_t *def;
     AVS_LIST(sec_instance_t) instances;
     AVS_LIST(sec_instance_t) saved_instances;
+    // used for transactions and persistence
     bool modified_since_persist;
+    // used only for transactions
     bool saved_modified_since_persist;
     bool in_transaction;
 } sec_repr_t;
@@ -132,6 +142,54 @@ static inline void _anjay_sec_clear_modified(sec_repr_t *repr) {
 }
 
 void _anjay_sec_instance_update_resource_presence(sec_instance_t *inst);
+
+/**
+ * Attempts to restore Security Object Instances from specified @p restore_ctx.
+ *
+ * Note: if restore fails, then Security Object will be left untouched, on
+ * success though all Instances stored within the Object will be purged.
+ *
+ * @param anjay        Anjay instance with Security Object installed.
+ * @param restore_ctx  Persistence context to use.
+ * @returns AVS_OK in case of success, or an error code.
+ */
+avs_error_t
+_anjay_security_object_restore(anjay_unlocked_t *anjay,
+                               avs_persistence_context_t *restore_ctx);
+
+/**
+ * Dumps Security Object Instances using the @p persist_ctx.
+ *
+ * @param anjay         Anjay instance with Security Object installed.
+ * @param persist_ctx   Persistence context to use.
+ * @returns AVS_OK in case of success, or an error code.
+ */
+avs_error_t
+_anjay_security_object_persist(anjay_unlocked_t *anjay,
+                               avs_persistence_context_t *persist_ctx);
+
+/**
+ * Attempts to restore Security Object Instances from specified @p restore_ctx.
+ *
+ * On success, replaces the current instances with the restored instances and
+ * clears the modified-since-persist flag. On failure, the current instances may
+ * have been removed or changed; this function does not restore the old state.
+ *
+ * The caller must hold the Anjay instance mutex and manage the transaction:
+ * begin before restoring, validate and commit on success, or roll back on
+ * failure. This function does not validate the restored object or manage its
+ * transaction snapshot.
+ *
+ * @param anjay        Anjay instance with Security Object installed.
+ * @param restore_ctx  Persistence context to use.
+ * @returns AVS_OK in case of success, or an error code.
+ */
+avs_error_t
+_anjay_security_object_restore(anjay_unlocked_t *anjay,
+                               avs_persistence_context_t *restore_ctx);
+void _anjay_security_object_mark_persisted(anjay_unlocked_t *anjay);
+
+bool _anjay_security_object_is_modified(anjay_unlocked_t *anjay);
 
 #define security_log(level, ...) _anjay_log(security, level, __VA_ARGS__)
 

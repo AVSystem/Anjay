@@ -1,3 +1,5 @@
+#error "Standalone Objects support is suspended."
+
 #include <inttypes.h>
 #include <string.h>
 
@@ -765,11 +767,7 @@ bool standalone_server_object_is_modified(
     if (!repr) {
         server_log(ERROR, _("Server object is not registered"));
     } else {
-        if (repr->in_transaction) {
-            result = repr->saved_modified_since_persist;
-        } else {
-            result = repr->modified_since_persist;
-        }
+        result = repr->modified_since_persist;
     }
     return result;
 }
@@ -796,7 +794,10 @@ int standalone_server_object_set_lifetime(
         anjay_iid_t iid,
         int32_t lifetime) {
     if (lifetime <= 0) {
-        server_log(ERROR, _("lifetime MUST BE strictly positive"));
+        server_log(ERROR,
+                   _("lifetime must be positive, IID: ") "%" PRIu16 _(
+                           ", value: ") "%" PRId32,
+                   iid, lifetime);
         return -1;
     }
     int result = -1;
@@ -820,9 +821,16 @@ int standalone_server_object_set_lifetime(
                 server_log(ERROR, _("instance ") "%" PRIu16 _(" not found"),
                            iid);
             } else if (it->lifetime != lifetime) {
-                if (anjay_notify_changed(repr->anjay, ANJAY_DM_OID_SERVER,
-                                         it->iid, SERV_RES_LIFETIME)) {
-                    server_log(WARNING, _("could not notify lifetime change"));
+                int notify_result =
+                        anjay_notify_changed(repr->anjay, ANJAY_DM_OID_SERVER,
+                                             it->iid, SERV_RES_LIFETIME);
+                if (notify_result) {
+                    server_log(WARNING,
+                               _("could not notify lifetime change")
+                                       _(", SSID: ") "%" PRIu16
+                                               _(", IID: ") "%" PRIu16 _(
+                                                       ", code: ") "%d",
+                               it->ssid, it->iid, notify_result);
                 }
                 repr->modified_since_persist = true;
                 it->lifetime = lifetime;

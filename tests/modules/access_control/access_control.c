@@ -316,3 +316,35 @@ AVS_UNIT_TEST(access_control, set_owner) {
 
     DM_TEST_FINISH;
 }
+
+AVS_UNIT_TEST(access_control, reject_writes_during_transaction) {
+    anjay_t *anjay = anjay_new(DM_TEST_CONFIGURATION());
+    AVS_UNIT_ASSERT_NOT_NULL(anjay);
+    AVS_UNIT_ASSERT_SUCCESS(anjay_register_object(anjay, &TEST));
+    AVS_UNIT_ASSERT_SUCCESS(anjay_access_control_purge(anjay));
+    AVS_UNIT_ASSERT_SUCCESS(anjay_access_control_install(anjay));
+    AVS_UNIT_ASSERT_SUCCESS(anjay_access_control_purge(anjay));
+    access_control_t *ac;
+    ANJAY_MUTEX_LOCK(anjay_unlocked, anjay);
+    ac = _anjay_access_control_get(anjay_unlocked);
+    AVS_UNIT_ASSERT_NULL(ac->current.instances);
+    AVS_UNIT_ASSERT_SUCCESS(_anjay_dm_transaction_begin(anjay_unlocked));
+    ANJAY_MUTEX_UNLOCK(anjay);
+
+    // Neither API write may add an ACL instance to the ongoing transaction.
+    anjay_iid_t acl_iid = ANJAY_ID_INVALID;
+    AVS_UNIT_ASSERT_FAILED(
+            anjay_access_control_set_owner(anjay, TEST->oid, ANJAY_ID_INVALID,
+                                           ANJAY_SSID_BOOTSTRAP, &acl_iid));
+    AVS_UNIT_ASSERT_EQUAL(acl_iid, ANJAY_ID_INVALID);
+    AVS_UNIT_ASSERT_FAILED(anjay_access_control_set_acl(
+            anjay, TEST->oid, ANJAY_ID_INVALID, ANJAY_SSID_ANY,
+            ANJAY_ACCESS_MASK_CREATE));
+    AVS_UNIT_ASSERT_FAILED(anjay_access_control_purge(anjay));
+    ANJAY_MUTEX_LOCK(anjay_unlocked, anjay);
+    AVS_UNIT_ASSERT_TRUE(_anjay_dm_transaction_in_progress(anjay_unlocked));
+    AVS_UNIT_ASSERT_FAILED(_anjay_dm_transaction_finish(anjay_unlocked, -1));
+    AVS_UNIT_ASSERT_NULL(ac->current.instances);
+    ANJAY_MUTEX_UNLOCK(anjay);
+    anjay_delete(anjay);
+}

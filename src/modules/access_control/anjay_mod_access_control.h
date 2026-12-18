@@ -20,6 +20,12 @@
 #include <anjay_modules/anjay_notify.h>
 #include <anjay_modules/anjay_utils_core.h>
 
+#ifdef AVS_COMMONS_WITH_AVS_PERSISTENCE
+#    include <anjay_modules/anjay_utils_core.h>
+#endif // AVS_COMMONS_WITH_AVS_PERSISTENCE
+
+#include <avsystem/commons/avs_persistence.h>
+
 VISIBILITY_PRIVATE_HEADER_BEGIN
 
 #define ac_log(...) _anjay_log(access_control, __VA_ARGS__)
@@ -44,6 +50,9 @@ typedef struct {
 
 typedef struct {
     AVS_LIST(access_control_instance_t) instances;
+    // This approach differs from Security and Server Objects.  There is one
+    // flag, but two states. this flag in "state" is used for transactions and
+    // persistence, in "saved_state" it's used only for transactions.
     bool modified_since_persist;
 } access_control_state_t;
 
@@ -99,6 +108,37 @@ static inline bool _anjay_access_control_target_iid_valid(int32_t iid) {
     // (canonically, iid == -1), it would mean that it is not present
     return iid == (anjay_iid_t) iid;
 }
+
+/**
+ * Tries to restore Access Control Object Instances from given @p restore_ctx.
+ *
+ * @param anjay        ANJAY object with the Access Control module installed
+ * @param restore_ctx  Persistence context to use.
+ * @returns AVS_OK in case of success, or an error code.
+ */
+avs_error_t
+_anjay_access_control_restore(anjay_unlocked_t *anjay,
+                              avs_persistence_context_t *restore_ctx);
+
+avs_error_t
+_anjay_access_control_persist(anjay_unlocked_t *anjay,
+                              avs_persistence_context_t *persist_ctx);
+
+/**
+ * Tries to restore Access Control Object Instances from given @p restore_ctx.
+ *
+ * @param anjay        ANJAY object with the Access Control module installed
+ * @param restore_ctx  Persistence context to use.
+ * @returns AVS_OK in case of success, or an error code.
+ */
+avs_error_t
+_anjay_access_control_restore(anjay_unlocked_t *anjay,
+                              avs_persistence_context_t *restore_ctx);
+
+void _anjay_access_control_mark_persisted(anjay_unlocked_t *anjay);
+
+bool _anjay_access_control_is_modified(anjay_unlocked_t *anjay);
+
 VISIBILITY_PRIVATE_HEADER_END
 
 #endif /* MOD_ACCESS_CONTROL_H */

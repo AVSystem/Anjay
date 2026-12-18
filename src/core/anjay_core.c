@@ -27,6 +27,7 @@
 #include <anjay/core.h>
 #include <anjay/stats.h>
 
+#include <anjay_modules/anjay_dm_utils.h>
 #include <anjay_modules/anjay_time_defs.h>
 
 #include <anjay_config_log.h>
@@ -47,10 +48,18 @@
 
 #include "dm/anjay_dm_write_attrs.h"
 
+#ifdef AVS_COMMONS_WITH_AVS_PERSISTENCE
+#    include "anjay_persistence_frame.h"
+#    include "attr_storage/anjay_attr_storage.h"
+#    include "modules/access_control/anjay_mod_access_control.h"
+#    include "modules/security/anjay_mod_security.h"
+#    include "modules/server/anjay_mod_server.h"
+#endif // AVS_COMMONS_WITH_AVS_PERSISTENCE
+
 VISIBILITY_SOURCE_BEGIN
 
 #ifndef ANJAY_VERSION
-#    define ANJAY_VERSION "3.15.2"
+#    define ANJAY_VERSION "4.0.0"
 #endif // ANJAY_VERSION
 
 #ifdef ANJAY_WITH_LWM2M11
@@ -122,6 +131,7 @@ static int init_anjay(anjay_unlocked_t *anjay,
 #    endif // ANJAY_WITH_LWM2M11
     _anjay_bootstrap_init(anjay, legacy_server_initiated_bootstrap);
 #endif // ANJAY_WITH_BOOTSTRAP
+       // defined(ANJAY_WITH_EST_ENGINE_SUPPORT)
 
     anjay->dtls_version = config->dtls_version;
 
@@ -302,6 +312,29 @@ static int init_anjay(anjay_unlocked_t *anjay,
     }
 #endif // ANJAY_WITH_ATTR_STORAGE
 
+#ifdef AVS_COMMONS_WITH_AVS_PERSISTENCE
+    if ((!!config->persistence_open_cb != !!config->persistence_close_cb)
+            || (!!config->persistence_open_cb
+                != !!config->persistence_failure_cb)) {
+        anjay_log(ERROR,
+                  _("Persistence callbacks must be configured together"));
+        return -1;
+    }
+    if (!config->persistence_open_cb) {
+        anjay_log(WARNING, _("Persistence callbacks are not configured; "
+                             "automatic persistence is disabled"));
+    }
+    anjay->persistence_open_cb = config->persistence_open_cb;
+    anjay->persistence_close_cb = config->persistence_close_cb;
+    anjay->persistence_cb_arg = config->persistence_cb_arg;
+    anjay->persistence_failure_cb = config->persistence_failure_cb;
+    anjay->persistence_failure_cb_arg = config->persistence_failure_cb_arg;
+    anjay->persistence_location =
+            ANJAY_PERSISTENCE_LOCATION_B; // We will use location A for
+                                          // generation 1 of persistence
+    anjay->persistence_generation = 0;
+#endif // AVS_COMMONS_WITH_AVS_PERSISTENCE
+
     return 0;
 }
 
@@ -385,6 +418,11 @@ void _anjay_trust_store_cleanup(anjay_trust_store_t *trust_store) {
 
 static void anjay_cleanup_impl(anjay_unlocked_t *anjay, bool deregister) {
     anjay_log(TRACE, _("deleting anjay object"));
+
+#ifdef AVS_COMMONS_WITH_AVS_PERSISTENCE
+    // Do not run a pending store after its object modules have been destroyed.
+    avs_sched_del(&anjay->persistence_job_handle);
+#endif // AVS_COMMONS_WITH_AVS_PERSISTENCE
 
 #ifdef ANJAY_WITH_DOWNLOADER
     _anjay_downloader_cleanup(&anjay->downloader);
@@ -711,7 +749,7 @@ static int parse_queries(const avs_coap_request_header_t *hdr,
     }
 
     if (result < 0) {
-        anjay_log(WARNING, _("could not read Request-Query"));
+        anjay_log(DEBUG, _("could not read Request-Query"));
         return -1;
     }
 
@@ -883,18 +921,18 @@ static int parse_dm_uri(const avs_coap_request_header_t *hdr,
             // as an alternative representation of an empty path.
             expect_no_more_options = true;
         } else if (expect_no_more_options || uri[0] == '\0') {
-            anjay_log(WARNING, _("superfluous empty Uri-Path segment"));
+            anjay_log(DEBUG, _("superfluous empty Uri-Path segment"));
             return -1;
 #ifdef ANJAY_WITH_LWM2M_GATEWAY
         } else if (segment_index
                    >= _ANJAY_URI_PATH_MAX_LENGTH + (prefix_found ? 1 : 0)) {
             // too many segments
-            anjay_log(WARNING, _("too many Uri-Path options"));
+            anjay_log(DEBUG, _("too many Uri-Path options"));
             return -1;
         } else if (segment_index == 0 && isalpha(uri[0])) {
             // first segment starts with a letter
             if (uri_size > ANJAY_GATEWAY_MAX_PREFIX_LEN) {
-                anjay_log(WARNING, _("prefix too long"));
+                anjay_log(DEBUG, _("prefix too long"));
                 return -1;
             }
             strcpy(out_uri->prefix, uri);
@@ -909,7 +947,7 @@ static int parse_dm_uri(const avs_coap_request_header_t *hdr,
 #else  // ANJAY_WITH_LWM2M_GATEWAY
         } else if (segment_index >= _ANJAY_URI_PATH_MAX_LENGTH) {
             // 5 or more segments...
-            anjay_log(WARNING, _("prefixed Uri-Path are not supported"));
+            anjay_log(DEBUG, _("prefixed Uri-Path are not supported"));
             return -1;
         } else if (parse_request_uri_segment(uri,
                                              &out_uri->ids[segment_index])) {
@@ -962,13 +1000,13 @@ static int parse_request(const avs_coap_request_header_t *hdr,
 #endif // ANJAY_WITH_OBSERVATION_ATTRIBUTES
             && !_anjay_dm_request_attrs_empty(&out_request->attributes)) {
 #ifdef ANJAY_WITH_OBSERVATION_ATTRIBUTES
-        anjay_log(WARNING,
+        anjay_log(DEBUG,
                   _("NOTIFICATION-class attributes present in request "
                     "other than Write-Attributes, Observe or "
                     "Observe-Composite"));
 #else  // ANJAY_WITH_OBSERVATION_ATTRIBUTES
         (void) observe_id;
-        anjay_log(WARNING,
+        anjay_log(DEBUG,
                   _("NOTIFICATION-class attributes present in request "
                     "other than Write-Attributes"));
 #endif // ANJAY_WITH_OBSERVATION_ATTRIBUTES
@@ -978,7 +1016,7 @@ static int parse_request(const avs_coap_request_header_t *hdr,
     if (out_request->action != ANJAY_ACTION_DISCOVER
             && out_request->depth >= 0) {
         anjay_log(
-                WARNING,
+                DEBUG,
                 _("depth query string present in request other than Discover"));
         return -1;
     }
@@ -1047,17 +1085,29 @@ handle_incoming_message(avs_coap_streaming_request_ctx_t *ctx,
     handle_incoming_message_args_t *args =
             (handle_incoming_message_args_t *) args_;
 
-    if (_anjay_server_ssid(args->connection.server) == ANJAY_SSID_BOOTSTRAP) {
-        anjay_log(DEBUG, _("bootstrap server"));
+    const anjay_ssid_t ssid = _anjay_server_ssid(args->connection.server);
+    if (ssid == ANJAY_SSID_BOOTSTRAP) {
+        anjay_log(DEBUG, _("Received request from Bootstrap Server"));
     } else {
-        anjay_log(DEBUG, _("server ID = ") "%u",
-                  _anjay_server_ssid(args->connection.server));
+        anjay_log(DEBUG, _("Received request from server, SSID: ") "%u", ssid);
     }
 
     anjay_request_t request;
     if (avs_coap_options_validate_critical(request_header,
-                                           critical_option_validator)
-            || parse_request(request_header, &request, observe_id)) {
+                                           critical_option_validator)) {
+        anjay_log(WARNING,
+                  _("request rejected during critical option validation") _(
+                          ": ") "%s" _(", SSID: ") "%u" _(", response: ") "%s",
+                  AVS_COAP_CODE_STRING(request_header->code), ssid,
+                  AVS_COAP_CODE_STRING(AVS_COAP_CODE_BAD_OPTION));
+        return AVS_COAP_CODE_BAD_OPTION;
+    }
+    if (parse_request(request_header, &request, observe_id)) {
+        anjay_log(WARNING,
+                  _("request rejected during request parsing: ") "%s" _(
+                          ", SSID: ") "%u" _(", response: ") "%s",
+                  AVS_COAP_CODE_STRING(request_header->code), ssid,
+                  AVS_COAP_CODE_STRING(AVS_COAP_CODE_BAD_OPTION));
         return AVS_COAP_CODE_BAD_OPTION;
     }
     request.ctx = ctx;
@@ -1071,16 +1121,19 @@ handle_incoming_message(avs_coap_streaming_request_ctx_t *ctx,
             anjay_log(WARNING, _("invalid error code: ") "%d", result);
         }
 
-        if (avs_coap_code_is_client_error(error_code)) {
-            // the request was invalid; that's not really an error on our side,
-            anjay_log(TRACE, _("invalid request: ") "%s",
-                      AVS_COAP_CODE_STRING(request_header->code));
-            args->serve_result = 0;
-        } else {
-            anjay_log(DEBUG, _("could not handle request: ") "%s",
-                      AVS_COAP_CODE_STRING(request_header->code));
-            args->serve_result = result;
-        }
+        anjay_uri_path_t log_path = request.uri;
+#ifdef ANJAY_WITH_LWM2M_GATEWAY
+        // The request may have been rejected before checking its prefix.
+        log_path.prefix[0] = '\0';
+#endif // ANJAY_WITH_LWM2M_GATEWAY
+        anjay_log(LAZY_WARNING,
+                  _("request failed: ") "%s %s" _(", SSID: ") "%u" _(
+                          ", response: ") "%s",
+                  action_to_string(request.action),
+                  request.is_bs_uri ? "/bs" : ANJAY_DEBUG_MAKE_PATH(&log_path),
+                  ssid, AVS_COAP_CODE_STRING(error_code));
+        args->serve_result =
+                avs_coap_code_is_client_error(error_code) ? 0 : result;
         return error_code;
     }
     return 0;
@@ -1416,7 +1469,8 @@ int anjay_set_queue_mode_preference(anjay_t *anjay_locked,
         result = 0;
     }
     if (result) {
-        anjay_log(WARNING, _("Invalid anjay_queue_mode_preference_t value"));
+        anjay_log(WARNING, _("Invalid Queue Mode preference: ") "%d",
+                  (int) preference);
     }
     ANJAY_MUTEX_UNLOCK(anjay_locked);
     return result;
@@ -1567,6 +1621,710 @@ avs_error_t anjay_update_dtls_handshake_timeouts(
 
     return err;
 }
+
+#ifdef AVS_COMMONS_WITH_AVS_PERSISTENCE
+// Version 0x00 - Initial version
+static const char GENERATION_MAGIC[] = { 'G', 'E', 'N', 0x0 };
+
+static avs_error_t generation_number_persist(avs_persistence_context_t *ctx,
+                                             uint64_t *generation) {
+    assert(ctx);
+    assert(generation);
+    assert(avs_persistence_direction(ctx) == AVS_PERSISTENCE_STORE);
+    avs_error_t err;
+
+    (void) (avs_is_err((err = avs_persistence_bytes(
+                                ctx, (void *) (intptr_t) GENERATION_MAGIC,
+                                sizeof(GENERATION_MAGIC))))
+            || avs_is_err((err = avs_persistence_u64(ctx, generation))));
+
+    return err;
+}
+
+static avs_error_t generation_number_restore(avs_persistence_context_t *ctx,
+                                             uint64_t *generation) {
+    assert(ctx);
+    assert(generation);
+    assert(avs_persistence_direction(ctx) == AVS_PERSISTENCE_RESTORE);
+    avs_error_t err;
+
+    *generation = 0;
+
+    char magic[sizeof(GENERATION_MAGIC)];
+    if (avs_is_err((err = avs_persistence_bytes(ctx, magic, sizeof(magic))))) {
+        return err;
+    }
+
+    if (memcmp(magic, GENERATION_MAGIC, sizeof(magic)) != 0) {
+        anjay_log(ERROR, _("Unknown header type/version"));
+        return avs_errno(AVS_EINVAL);
+    }
+    return avs_persistence_u64(ctx, generation);
+}
+
+// Version 0x00 - Initial version
+static const char CHECKSUM_MAGIC[] = { 'C', 'H', 'K', 0x0 };
+
+static avs_error_t checksum_persist(avs_persistence_context_t *ctx) {
+    assert(ctx);
+    assert(avs_persistence_direction(ctx) == AVS_PERSISTENCE_STORE);
+    avs_error_t err;
+
+    if (avs_is_err((err = avs_persistence_bytes(
+                            ctx, (void *) (intptr_t) CHECKSUM_MAGIC,
+                            sizeof(CHECKSUM_MAGIC))))) {
+        return err;
+    }
+
+    uint32_t checksum = avs_persistence_get_checksum(ctx);
+    return avs_persistence_u32(ctx, &checksum);
+}
+
+static avs_error_t checksum_validate(avs_persistence_context_t *ctx) {
+    assert(ctx);
+    assert(avs_persistence_direction(ctx) == AVS_PERSISTENCE_RESTORE);
+    avs_error_t err;
+
+    char magic[sizeof(CHECKSUM_MAGIC)];
+    if (avs_is_err(err = avs_persistence_bytes(ctx, magic, sizeof(magic)))) {
+        return err;
+    }
+
+    if (memcmp(magic, CHECKSUM_MAGIC, sizeof(magic)) != 0) {
+        anjay_log(ERROR, _("Unknown header type/version"));
+        return avs_errno(AVS_EINVAL);
+    }
+    uint32_t checksum_expected = avs_persistence_get_checksum(ctx);
+    uint32_t checksum_stored;
+    if (avs_is_err(err = avs_persistence_u32(ctx, &checksum_stored))) {
+        return err;
+    }
+
+    if (checksum_stored != checksum_expected) {
+        anjay_log(ERROR, _("Invalid persistence checksum"));
+        return avs_errno(AVS_EINVAL);
+    }
+
+    return AVS_OK;
+}
+
+static bool persistence_needed(anjay_unlocked_t *anjay) {
+    return _anjay_security_object_is_modified(anjay)
+           || _anjay_server_object_is_modified(anjay)
+#    ifdef ANJAY_WITH_ATTR_STORAGE
+           || _anjay_attr_storage_is_modified(anjay)
+#    endif // ANJAY_WITH_ATTR_STORAGE
+#    ifdef ANJAY_WITH_MODULE_ACCESS_CONTROL
+           || _anjay_access_control_is_modified(anjay)
+#    endif // ANJAY_WITH_MODULE_ACCESS_CONTROL
+            ;
+}
+
+static anjay_persistence_location_t
+get_oposite_persistence_location(anjay_persistence_location_t current_loc) {
+    return current_loc == ANJAY_PERSISTENCE_LOCATION_A
+                   ? ANJAY_PERSISTENCE_LOCATION_B
+                   : ANJAY_PERSISTENCE_LOCATION_A;
+}
+
+// Every module is stored in a separate frame (see anjay_persistence_frame.h)
+// that starts with its tag. This allows restoring a state persisted by a build
+// with a different set of enabled modules: frames of modules that are not
+// known to the current build are skipped, and modules without a frame keep
+// their current state.
+typedef enum {
+    PERSISTENCE_TAG_END = 0, // not a module; terminates the list of frames
+    PERSISTENCE_TAG_SECURITY = 1,
+    PERSISTENCE_TAG_SERVER = 2,
+#    ifdef ANJAY_WITH_ATTR_STORAGE
+    PERSISTENCE_TAG_ATTR_STORAGE = 3,
+#    endif // ANJAY_WITH_ATTR_STORAGE
+#    ifdef ANJAY_WITH_MODULE_ACCESS_CONTROL
+    PERSISTENCE_TAG_ACCESS_CONTROL = 6
+#    endif // ANJAY_WITH_MODULE_ACCESS_CONTROL
+} persistence_tag_t;
+
+typedef struct {
+    persistence_tag_t tag;
+    const char *name;
+    avs_error_t (*persist)(anjay_unlocked_t *anjay,
+                           avs_persistence_context_t *persist_ctx);
+    avs_error_t (*restore)(anjay_unlocked_t *anjay,
+                           avs_persistence_context_t *restore_ctx);
+    bool (*include_in_persistence)(anjay_unlocked_t *anjay);
+} persistence_module_t;
+
+static bool security_object_is_installed(anjay_unlocked_t *anjay) {
+    return _anjay_dm_find_object_by_oid(_anjay_get_dm(anjay),
+                                        ANJAY_DM_OID_SECURITY)
+           != NULL;
+}
+
+static bool server_object_is_installed(anjay_unlocked_t *anjay) {
+    return _anjay_dm_find_object_by_oid(_anjay_get_dm(anjay),
+                                        ANJAY_DM_OID_SERVER)
+           != NULL;
+}
+
+#    ifdef ANJAY_WITH_MODULE_ACCESS_CONTROL
+static bool access_control_is_installed(anjay_unlocked_t *anjay) {
+    return _anjay_dm_find_object_by_oid(_anjay_get_dm(anjay),
+                                        ANJAY_DM_OID_ACCESS_CONTROL)
+           != NULL;
+}
+#    endif // ANJAY_WITH_MODULE_ACCESS_CONTROL
+
+#    if defined(ANJAY_WITH_ATTR_STORAGE)
+static bool always_include_in_persistence(anjay_unlocked_t *anjay) {
+    (void) anjay;
+    return true;
+}
+#    endif // ANJAY_WITH_ATTR_STORAGE || ANJAY_WITH_EST
+
+static const persistence_module_t PERSISTENCE_MODULES[] = {
+    { PERSISTENCE_TAG_SECURITY, "Security", _anjay_security_object_persist,
+      _anjay_security_object_restore, security_object_is_installed },
+    { PERSISTENCE_TAG_SERVER, "Server", _anjay_server_object_persist,
+      _anjay_server_object_restore, server_object_is_installed },
+#    ifdef ANJAY_WITH_ATTR_STORAGE
+    { PERSISTENCE_TAG_ATTR_STORAGE, "Attribute Storage",
+      _anjay_attr_storage_persist, _anjay_attr_storage_restore,
+      always_include_in_persistence },
+#    endif // ANJAY_WITH_ATTR_STORAGE
+#    ifdef ANJAY_WITH_MODULE_ACCESS_CONTROL
+    { PERSISTENCE_TAG_ACCESS_CONTROL, "Access Control",
+      _anjay_access_control_persist, _anjay_access_control_restore,
+      access_control_is_installed }
+#    endif // ANJAY_WITH_MODULE_ACCESS_CONTROL
+};
+
+// Serialize only. Test snapshots must neither clear flags nor write storage.
+static avs_error_t persistence_store_impl(anjay_unlocked_t *anjay,
+                                          avs_stream_t *stream) {
+    anjay_persistence_frame_t frame;
+    _anjay_persistence_frame_init_writer(&frame, stream);
+    avs_persistence_context_t persist_ctx =
+            avs_persistence_store_context_create(
+                    _anjay_persistence_frame_stream(&frame));
+    avs_error_t err;
+    uint64_t next_gen = anjay->persistence_generation + 1;
+    // Serialize every module before clearing flags; close commits the stream.
+    if (avs_is_err(err = generation_number_persist(&persist_ctx, &next_gen))
+            || avs_is_err(err = _anjay_persistence_frame_end(&frame))) {
+        return err;
+    }
+    for (size_t i = 0; i < AVS_ARRAY_SIZE(PERSISTENCE_MODULES); ++i) {
+        if (PERSISTENCE_MODULES[i].include_in_persistence(anjay)) {
+            uint8_t tag = (uint8_t) PERSISTENCE_MODULES[i].tag;
+            if (avs_is_err(err = avs_persistence_u8(&persist_ctx, &tag))
+                    || avs_is_err(err = PERSISTENCE_MODULES[i].persist(
+                                          anjay, &persist_ctx))
+                    || avs_is_err(err = _anjay_persistence_frame_end(&frame))) {
+                return err;
+            }
+        }
+    }
+    uint8_t end_tag = (uint8_t) PERSISTENCE_TAG_END;
+    if (avs_is_err(err = avs_persistence_u8(&persist_ctx, &end_tag))
+            || avs_is_err(err = checksum_persist(&persist_ctx))
+            || avs_is_err(err = _anjay_persistence_frame_end(&frame))) {
+        return err;
+    }
+
+    return AVS_OK;
+}
+
+static void persistence_mark_persisted(anjay_unlocked_t *anjay) {
+    _anjay_security_object_mark_persisted(anjay);
+    _anjay_server_object_mark_persisted(anjay);
+#    ifdef ANJAY_WITH_ATTR_STORAGE
+    _anjay_attr_storage_mark_persisted(anjay);
+#    endif //  ANJAY_WITH_ATTR_STORAGE
+#    ifdef ANJAY_WITH_MODULE_ACCESS_CONTROL
+    _anjay_access_control_mark_persisted(anjay);
+#    endif // ANJAY_WITH_MODULE_ACCESS_CONTROL
+}
+
+static void persistence_report_failure(anjay_unlocked_t *anjay) {
+    if (anjay->persistence_failure_cb) {
+        anjay->persistence_failure_cb(anjay->persistence_failure_cb_arg);
+    }
+}
+
+static bool persistence_enabled_unlocked(anjay_unlocked_t *anjay) {
+    return anjay->persistence_open_cb && anjay->persistence_close_cb
+           && anjay->persistence_failure_cb;
+}
+
+static avs_error_t persistence_store(anjay_unlocked_t *anjay) {
+    assert(anjay->persistence_open_cb);
+    assert(anjay->persistence_close_cb);
+    assert(anjay->persistence_failure_cb);
+
+    anjay_log(DEBUG, "Persisting Anjay state");
+    avs_stream_t *stream = NULL;
+    anjay_persistence_location_t curr_location = anjay->persistence_location;
+    avs_error_t err = anjay->persistence_open_cb(
+            anjay->persistence_cb_arg,
+            get_oposite_persistence_location(curr_location),
+            ANJAY_PERSISTENCE_OPEN_WRITE_TRUNCATE, &stream);
+    if (avs_is_err(err) || !stream) {
+        anjay_log(ERROR, _("Could not open persistence stream for writing"));
+        persistence_report_failure(anjay);
+        return avs_is_err(err) ? err : avs_errno(AVS_EIO);
+    }
+    err = persistence_store_impl(anjay, stream);
+    avs_error_t close_err =
+            anjay->persistence_close_cb(anjay->persistence_cb_arg, stream);
+    if (avs_is_ok(err) && avs_is_ok(close_err)) {
+        // Clear all module flags only after the complete stream is committed.
+        persistence_mark_persisted(anjay);
+        anjay->persistence_generation++;
+        anjay->persistence_location =
+                get_oposite_persistence_location(curr_location);
+        anjay_log(INFO,
+                  _("Anjay state persisted, generation: ") "%s" _(
+                          ", location: ") "%s",
+                  AVS_UINT64_AS_STRING(anjay->persistence_generation),
+                  anjay->persistence_location == ANJAY_PERSISTENCE_LOCATION_A
+                          ? "A"
+                          : "B");
+    } else {
+        anjay_log(ERROR, _("Failed to persist Anjay state"));
+        persistence_report_failure(anjay);
+    }
+    return avs_is_err(err) ? err : close_err;
+}
+
+avs_error_t _anjay_persistence_store_state(anjay_unlocked_t *anjay) {
+    if (!persistence_enabled_unlocked(anjay)) {
+        return AVS_OK;
+    }
+    if (!persistence_needed(anjay)) {
+        anjay_log(DEBUG, "Persistence not needed");
+        return AVS_OK;
+    }
+    return persistence_store(anjay);
+}
+
+static void persistence_store_job(avs_sched_t *sched, const void *arg) {
+    (void) arg;
+    anjay_t *anjay_locked = _anjay_get_from_sched(sched);
+    ANJAY_MUTEX_LOCK(anjay, anjay_locked);
+    // The job is scheduled for "now", but in the event loop sockets handling is
+    // done before running the scheduler, and in this incoming messages handling
+    // a transaction can be opened. We can't persist the state right away.
+    // Delaying the persistence will allow the Data Model synchronization and
+    // in case of a success (commit) the change done by public API will also be
+    // persisted, and in case of a failure (rollback) the transaction will close
+    // and this job will save the state from before the transaction, but
+    // including the change done by API prior to the transaction.
+    if (_anjay_dm_transaction_in_progress(anjay)) {
+        // A positive delay keeps the job beyond this scheduler pass's fixed
+        // deadline, even if another job takes longer than the delay.
+        if (AVS_SCHED_DELAYED(anjay->sched, &anjay->persistence_job_handle,
+                              avs_time_duration_from_scalar(5, AVS_TIME_MS),
+                              persistence_store_job, NULL, 0)) {
+            anjay_log(ERROR,
+                      _("Could not defer persistence during transaction"));
+            persistence_report_failure(anjay);
+        }
+    } else if (avs_is_err(_anjay_persistence_store_state(anjay))) {
+        anjay_log(ERROR, _("Scheduled state store failed"));
+    }
+    ANJAY_MUTEX_UNLOCK(anjay_locked);
+}
+
+int _anjay_persistence_schedule_store_state(anjay_unlocked_t *anjay) {
+    if (!persistence_enabled_unlocked(anjay)) {
+        return 0;
+    }
+
+    if (anjay->persistence_job_handle) {
+        // job already scheduled
+        return 0;
+    }
+    if (AVS_SCHED_NOW(anjay->sched, &anjay->persistence_job_handle,
+                      persistence_store_job, NULL, 0)) {
+        anjay_log(ERROR, _("Could not schedule state store"));
+        persistence_report_failure(anjay);
+        return -1;
+    }
+    return 0;
+}
+
+// Frames for unknown, disabled, or uninstalled modules are skipped through the
+// context so that they're still covered by the checksum. Modules that have no
+// frame in the stream are left untouched.
+static avs_error_t restore_modules(anjay_unlocked_t *anjay,
+                                   anjay_persistence_frame_t *frame,
+                                   avs_persistence_context_t *restore_ctx) {
+    bool restored[AVS_ARRAY_SIZE(PERSISTENCE_MODULES)] = { false };
+    while (true) {
+        uint8_t tag;
+        avs_error_t err = avs_persistence_u8(restore_ctx, &tag);
+        if (avs_is_err(err)) {
+            return err;
+        }
+        if (tag == PERSISTENCE_TAG_END) {
+            break;
+        }
+        size_t module_idx = 0;
+        while (module_idx < AVS_ARRAY_SIZE(PERSISTENCE_MODULES)
+               && PERSISTENCE_MODULES[module_idx].tag != tag) {
+            ++module_idx;
+        }
+        if (module_idx == AVS_ARRAY_SIZE(PERSISTENCE_MODULES)
+                || !PERSISTENCE_MODULES[module_idx].include_in_persistence(
+                           anjay)) {
+            anjay_log(DEBUG, _("Skipping persisted data with tag ") "%u",
+                      (unsigned) tag);
+            err = _anjay_persistence_frame_skip(frame, restore_ctx);
+        } else if (restored[module_idx]) {
+            anjay_log(ERROR, _("Duplicated ") "%s" _(" persistence frame"),
+                      PERSISTENCE_MODULES[module_idx].name);
+            err = avs_errno(AVS_EBADMSG);
+        } else {
+            restored[module_idx] = true;
+            err = PERSISTENCE_MODULES[module_idx].restore(anjay, restore_ctx);
+            if (avs_is_ok(err)) {
+                err = _anjay_persistence_frame_finish(frame);
+            }
+        }
+        if (avs_is_err(err)) {
+            return err;
+        }
+    }
+    for (size_t i = 0; i < AVS_ARRAY_SIZE(PERSISTENCE_MODULES); ++i) {
+        if (!restored[i]) {
+            anjay_log(WARNING, _("State of ") "%s" _(" wasn't restored"),
+                      PERSISTENCE_MODULES[i].name);
+        }
+    }
+    return AVS_OK;
+}
+
+typedef struct {
+    anjay_persistence_frame_t frame;
+    avs_persistence_context_t ctx;
+} persistence_reader_t;
+
+// The context refers to the frame, so the reader must not be moved or copied
+// after initialization.
+static void persistence_reader_init(persistence_reader_t *reader,
+                                    avs_stream_t *stream) {
+    _anjay_persistence_frame_init_reader(&reader->frame, stream);
+    reader->ctx = avs_persistence_restore_context_create(
+            _anjay_persistence_frame_stream(&reader->frame));
+}
+
+static avs_error_t open_persistence_stream_and_read_generation(
+        const anjay_unlocked_t *anjay,
+        anjay_persistence_location_t location,
+        persistence_reader_t *reader,
+        uint64_t *generation) {
+    assert(anjay->persistence_open_cb);
+    assert(anjay->persistence_close_cb);
+    assert(reader);
+    assert(generation);
+
+    avs_stream_t *read_stream = NULL;
+    avs_error_t err =
+            anjay->persistence_open_cb(anjay->persistence_cb_arg, location,
+                                       ANJAY_PERSISTENCE_OPEN_READ,
+                                       &read_stream);
+    if (avs_is_ok(err) && read_stream) {
+        persistence_reader_init(reader, read_stream);
+        if (avs_is_err(generation_number_restore(&reader->ctx, generation))
+                || avs_is_err(_anjay_persistence_frame_finish(&reader->frame))
+                || *generation == 0) {
+            /* Close the stream and report a error */
+            anjay_log(ERROR, _("Failed to read generation from location %s"),
+                      location == ANJAY_PERSISTENCE_LOCATION_A ? "A" : "B");
+            (void) anjay->persistence_close_cb(anjay->persistence_cb_arg,
+                                               read_stream);
+            // Clear the frame's stream pointer so it is not closed again.
+            *reader = (persistence_reader_t) { 0 };
+            err = avs_errno(AVS_EIO);
+        } else {
+            anjay_log(INFO,
+                      _("Persistence file in location ") "%s" _(
+                              " has generation: ") "%s",
+                      location == ANJAY_PERSISTENCE_LOCATION_A ? "A" : "B",
+                      AVS_UINT64_AS_STRING(*generation));
+        }
+    } else if (avs_is_err(err) && err.code == AVS_ENOENT) {
+        anjay_log(WARNING,
+                  _("Persistence file in location ") "%s" _(" missing"),
+                  location == ANJAY_PERSISTENCE_LOCATION_A ? "A" : "B");
+    } else {
+        anjay_log(ERROR, _("Failed to open persistence file in location ") "%s",
+                  location == ANJAY_PERSISTENCE_LOCATION_A ? "A" : "B");
+    }
+
+    if (avs_is_err(err)) {
+        /**
+         * An error could have happened after restoring the generation number
+         * in _anjay_persistence_frame_finish(). In that case we need to make
+         * sure that the generation returned from this function is inline
+         * with the error code.
+         */
+        *generation = 0;
+    }
+
+    return err;
+}
+
+typedef struct anjay_persistence_restore_ctx {
+    /* Information for primary persistence restore ctx */
+    persistence_reader_t primary_reader;
+    anjay_persistence_location_t primary_loc;
+    avs_error_t primary_err;
+    uint64_t primary_gen;
+
+    /* Information for backup persistence restore ctx */
+    persistence_reader_t backup_reader;
+    anjay_persistence_location_t backup_loc;
+    avs_error_t backup_err;
+    uint64_t backup_gen;
+} anjay_persistence_restore_ctx_t;
+
+static avs_error_t
+create_persistence_restore_ctx(const anjay_unlocked_t *anjay,
+                               anjay_persistence_restore_ctx_t *restore_ctx) {
+    assert(anjay->persistence_open_cb);
+    assert(anjay->persistence_close_cb);
+    assert(restore_ctx);
+
+    avs_error_t err_A;
+    avs_error_t err_B;
+    uint64_t gen_A = 0;
+    uint64_t gen_B = 0;
+
+    memset(&restore_ctx->primary_reader, 0,
+           sizeof(restore_ctx->primary_reader));
+    memset(&restore_ctx->backup_reader, 0, sizeof(restore_ctx->backup_reader));
+
+    persistence_reader_t reader_ctx_A = (persistence_reader_t) { 0 };
+    persistence_reader_t reader_ctx_B = (persistence_reader_t) { 0 };
+
+    err_A = open_persistence_stream_and_read_generation(
+            anjay, ANJAY_PERSISTENCE_LOCATION_A, &reader_ctx_A, &gen_A);
+    err_B = open_persistence_stream_and_read_generation(
+            anjay, ANJAY_PERSISTENCE_LOCATION_B, &reader_ctx_B, &gen_B);
+    if (gen_A == 0 && gen_B == 0) {
+        /* We don't have a persistence file from which to restore the state */
+        restore_ctx->primary_err = err_A;
+        restore_ctx->backup_err = err_B;
+        return avs_is_err(err_A) ? err_A : err_B;
+    } else {
+        if (gen_A >= gen_B) {
+            restore_ctx->primary_loc = ANJAY_PERSISTENCE_LOCATION_A;
+            restore_ctx->backup_loc = ANJAY_PERSISTENCE_LOCATION_B;
+
+            restore_ctx->primary_reader = reader_ctx_A;
+            restore_ctx->backup_reader = reader_ctx_B;
+
+            restore_ctx->primary_err = err_A;
+            restore_ctx->backup_err = err_B;
+
+            restore_ctx->primary_gen = gen_A;
+            restore_ctx->backup_gen = gen_B;
+        } else if (gen_B > gen_A) {
+            restore_ctx->primary_loc = ANJAY_PERSISTENCE_LOCATION_B;
+            restore_ctx->backup_loc = ANJAY_PERSISTENCE_LOCATION_A;
+
+            restore_ctx->primary_reader = reader_ctx_B;
+            restore_ctx->backup_reader = reader_ctx_A;
+
+            restore_ctx->primary_err = err_B;
+            restore_ctx->backup_err = err_A;
+
+            restore_ctx->primary_gen = gen_B;
+            restore_ctx->backup_gen = gen_A;
+        }
+        restore_ctx->primary_reader.ctx.stream =
+                _anjay_persistence_frame_stream(
+                        &restore_ctx->primary_reader.frame);
+        restore_ctx->backup_reader.ctx.stream = _anjay_persistence_frame_stream(
+                &restore_ctx->backup_reader.frame);
+        return restore_ctx->primary_err;
+    }
+}
+
+static avs_error_t
+persistence_restore_state_impl(anjay_unlocked_t *anjay,
+                               persistence_reader_t *reader) {
+    assert(reader);
+    avs_persistence_context_t *restore_ctx = &reader->ctx;
+    avs_error_t err;
+
+    // Attribute Storage joins the DM transaction. EST handles its state
+    // separately.
+    const anjay_oid_t transaction_oids[] = {
+        ANJAY_DM_OID_SECURITY,
+        ANJAY_DM_OID_SERVER,
+#    ifdef ANJAY_WITH_MODULE_ACCESS_CONTROL
+        ANJAY_DM_OID_ACCESS_CONTROL,
+#    endif // ANJAY_WITH_MODULE_ACCESS_CONTROL
+    };
+
+    // Restoration must own the outermost transaction and its snapshots.
+    if (_anjay_dm_transaction_in_progress(anjay)) {
+        err = avs_errno(AVS_EBUSY);
+        goto finish;
+    }
+    if (avs_is_err((err = _anjay_dm_transaction_begin(anjay)))) {
+        goto finish;
+    }
+    for (size_t i = 0; i < AVS_ARRAY_SIZE(transaction_oids); ++i) {
+        const anjay_dm_installed_object_t *obj =
+                _anjay_dm_find_object_by_oid(_anjay_get_dm(anjay),
+                                             transaction_oids[i]);
+        if (!obj) {
+            anjay_log(WARNING,
+                      _("Object /%") PRIu16 _(" is not registered, skipping"),
+                      transaction_oids[i]);
+        } else if (_anjay_dm_transaction_include_object(anjay, obj)) {
+            err = avs_errno(AVS_ENOMEM);
+            goto finish_transaction;
+        }
+    }
+
+    if (avs_is_ok(err = restore_modules(anjay, &reader->frame, restore_ctx))
+            && avs_is_ok(err = checksum_validate(restore_ctx))
+            && avs_is_ok(
+                       err = _anjay_persistence_frame_finish(&reader->frame))) {
+        if (_anjay_dm_transaction_validate(anjay)
+#    ifdef ANJAY_WITH_ATTR_STORAGE
+                // attr storage is always persisted and restored
+                || _anjay_attr_storage_transaction_validate(
+                           &anjay->attr_storage)
+#    endif // ANJAY_WITH_ATTR_STORAGE
+        ) {
+            err = avs_errno(AVS_EPROTO); // set error to enforce rollback
+        }
+    }
+finish_transaction:
+    // The regular finish helper would persist the restored state again.
+    // Finish even after a read/include failure to release all snapshots.
+    if (_anjay_dm_transaction_finish_without_validation(
+                anjay, avs_is_ok(err) ? 0 : -1)) {
+        err = avs_errno(AVS_EPROTO);
+    }
+finish:
+    return err;
+}
+
+static avs_error_t
+anjay_persistence_restore_state_unlocked(anjay_unlocked_t *anjay) {
+    if (!persistence_enabled_unlocked(anjay)) {
+        anjay_log(ERROR, _("All persistence callbacks must be configured"));
+        return avs_errno(AVS_EINVAL);
+    }
+
+    avs_error_t cleanup_err = avs_errno(AVS_EINVAL);
+    avs_error_t err;
+
+    anjay_persistence_restore_ctx_t restore_ctx = { 0 };
+    err = create_persistence_restore_ctx(anjay, &restore_ctx);
+    if (avs_is_ok(err)) {
+        if (avs_is_ok(err = persistence_restore_state_impl(
+                              anjay, &restore_ctx.primary_reader))) {
+            anjay->persistence_location = restore_ctx.primary_loc;
+            anjay->persistence_generation = restore_ctx.primary_gen;
+        } else if (avs_is_ok(restore_ctx.backup_err)) {
+            anjay_log(WARNING,
+                      _("Failed to restore Anjay state from primary "
+                        "persistence, fallback to backup persistence file"));
+            if (avs_is_ok(err = persistence_restore_state_impl(
+                                  anjay, &restore_ctx.backup_reader))) {
+                anjay->persistence_location = restore_ctx.backup_loc;
+                anjay->persistence_generation = restore_ctx.backup_gen;
+            }
+        }
+
+        if (avs_is_ok(err)) {
+            anjay_log(INFO,
+                      _("Anjay state restored from persistence, "
+                        "generation ") "%s",
+                      AVS_UINT64_AS_STRING(anjay->persistence_generation));
+        } else {
+            anjay_log(ERROR,
+                      _("Failed to restore Anjay state from persistence"));
+        }
+
+#    ifdef ANJAY_WITH_ATTR_STORAGE
+        // Schedule removal of nonexistent Attribute Storage entries after all
+        // objects have been installed.
+        if (avs_is_ok(err)) {
+            err = _anjay_attr_storage_schedule_clear_nonexistent_entries(anjay);
+        }
+#    endif // ANJAY_WITH_ATTR_STORAGE
+
+        cleanup_err = anjay->persistence_close_cb(
+                anjay->persistence_cb_arg,
+                restore_ctx.primary_reader.frame.raw);
+
+        if (restore_ctx.backup_reader.frame.raw) {
+            avs_error_t tmp_err = anjay->persistence_close_cb(
+                    anjay->persistence_cb_arg,
+                    restore_ctx.backup_reader.frame.raw);
+            if (avs_is_ok(cleanup_err)) {
+                cleanup_err = tmp_err;
+            }
+        }
+    }
+    return avs_is_err(err) ? err : cleanup_err;
+}
+
+avs_error_t anjay_persistence_restore_state(anjay_t *anjay_locked) {
+    avs_error_t err = avs_errno(AVS_EINVAL);
+    ANJAY_MUTEX_LOCK(anjay, anjay_locked);
+    err = anjay_persistence_restore_state_unlocked(anjay);
+    ANJAY_MUTEX_UNLOCK(anjay_locked);
+    return err;
+}
+
+#    ifdef ANJAY_WITH_RESTORE_LEGACY_STATE_API
+static bool persistence_enabled(anjay_t *anjay) {
+    bool enabled = false;
+    ANJAY_MUTEX_LOCK(anjay_unlocked, anjay);
+    enabled = persistence_enabled_unlocked(anjay_unlocked);
+    ANJAY_MUTEX_UNLOCK(anjay);
+    return enabled;
+}
+
+avs_error_t anjay_persistence_restore_legacy_state(
+        anjay_t *anjay, anjay_restore_legacy_state_cb_t restore_cb, void *arg) {
+    assert(restore_cb);
+    assert(anjay);
+    if (!persistence_enabled(anjay)) {
+        anjay_log(ERROR, _("All persistence callbacks must be configured"));
+        return avs_errno(AVS_EINVAL);
+    }
+
+    avs_error_t err = restore_cb(anjay, arg);
+    if (avs_is_err(err)) {
+        anjay_log(ERROR,
+                  _("Failed to restore Anjay state from legacy persistence"));
+        return err;
+    }
+    ANJAY_MUTEX_LOCK(anjay_unlocked, anjay);
+    // Legacy restore functions clear "is_modified" flags in Anjay modules, so
+    // we dont call persistence_needed() here.
+    err = persistence_store(anjay_unlocked);
+    ANJAY_MUTEX_UNLOCK(anjay);
+    if (avs_is_err(err)) {
+        anjay_log(ERROR, _("Failed to store Anjay state in new format"));
+        return err;
+    }
+    anjay_log(INFO, _("Successfully restored Anjay state using legacy method"));
+
+    return err;
+}
+#    endif // ANJAY_WITH_RESTORE_LEGACY_STATE_API
+#endif     // AVS_COMMONS_WITH_AVS_PERSISTENCE
 
 #ifdef ANJAY_TEST
 #    include "tests/core/anjay.c"

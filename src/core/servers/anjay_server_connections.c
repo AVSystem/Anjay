@@ -545,8 +545,7 @@ anjay_update_transport_tx_params(anjay_t *anjay_locked,
         if (!avs_coap_udp_tx_params_valid(tx_params, &error_message)) {
             assert(error_message);
             anjay_log(ERROR,
-                      _("UDP transmission params validation failed with the "
-                        "following error message: ") "%s",
+                      _("Invalid CoAP transmission parameters: ") "%s",
                       error_message);
             return avs_errno(AVS_EINVAL);
         }
@@ -564,8 +563,8 @@ anjay_update_transport_tx_params(anjay_t *anjay_locked,
 #    endif // WITH_AVS_COAP_UDP
 
     if (avs_is_err(err)) {
-        anjay_log(ERROR, _("no transport for which transmission parameters "
-                           "could be changed was given"));
+        anjay_log(ERROR, _("cannot update CoAP transmission parameters for "
+                           "requested transports"));
     } else {
         _anjay_servers_foreach_active(
                 anjay, update_server_instance_tx_params,

@@ -13,6 +13,7 @@ import logging
 import multiprocessing
 import os
 import re
+import shlex
 import subprocess
 import tempfile
 import yaml
@@ -111,7 +112,12 @@ def run_job(job, root_dir):
             env = job.get('env') or {}
             for env_key, env_value in env.items():
                 command += ['--env', env_key + '=' + env_value]
-            command.append(job['container'])
+            container = job['container']
+            if isinstance(container, dict):
+                command += shlex.split(container.get('options', ''))
+                command.append(container['image'])
+            else:
+                command.append(container)
             command.append(DOCKER_SCRIPT_DIR + '/run.sh')
 
         logging.log(logging.INFO, 'Running %s: %r', job['name'], command)

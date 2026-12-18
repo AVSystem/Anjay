@@ -295,7 +295,7 @@ int anjay_ret_objlnk(anjay_output_ctx_t *ctx,
     return result;
 }
 
-#if defined(ANJAY_WITH_SECURITY_STRUCTURED)
+#ifdef ANJAY_WITH_SECURITY_STRUCTURED
 int _anjay_ret_security_info_unlocked(
         anjay_unlocked_output_ctx_t *ctx,
         const avs_crypto_security_info_union_t *desc) {
@@ -306,10 +306,6 @@ int _anjay_ret_security_info_unlocked(
     _anjay_update_ret(&ctx->error, result);
     return result;
 }
-#endif /* defined(ANJAY_WITH_SECURITY_STRUCTURED) || \
-          defined(ANJAY_WITH_MODULE_SECURITY_ENGINE_SUPPORT) */
-
-#ifdef ANJAY_WITH_SECURITY_STRUCTURED
 int anjay_ret_certificate_chain_info(
         anjay_output_ctx_t *ctx,
         avs_crypto_certificate_chain_info_t certificate_chain_info) {

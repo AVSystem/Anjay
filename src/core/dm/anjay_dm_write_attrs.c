@@ -259,6 +259,12 @@ int _anjay_dm_write_attributes(anjay_unlocked_t *anjay,
     } else {
         result = dm_write_object_attrs(anjay, obj, ssid, &request->attributes);
     }
+#ifdef AVS_COMMONS_WITH_AVS_PERSISTENCE
+    if (!result && avs_is_err(_anjay_persistence_store_state(anjay))) {
+        anjay_log(WARNING, _("Attributes could not be persisted, rejecting"));
+        return -1;
+    }
+#endif // AVS_COMMONS_WITH_AVS_PERSISTENCE
 #ifdef ANJAY_WITH_OBSERVE
     if (!result) {
         // verify that new attributes are "seen" by the observe code

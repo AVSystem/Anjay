@@ -51,7 +51,6 @@ class BootstrapHoldoff:
             extra_args = []
             if holdoff_s is not None:
                 extra_args += ['--bootstrap-holdoff', str(holdoff_s)]
-            self._last_bs_req_time = None
             self.setup_demo_with_servers(servers=0,
                                          bootstrap_server=True,
                                          extra_cmdline_args=extra_args,
@@ -71,14 +70,13 @@ class BootstrapHoldoff:
             return super().get_demo_port(server_index)
 
         def receive_bs_req(self, timeout):
+            # Count the delay from bootstrap retry scheduluing log
+            wait_started = time.monotonic()
             port = self.get_demo_port()
             self.bootstrap_server.connect_to_client(('127.0.0.1', port))
 
-            elapsed_since_last_bs_req = 0
-            if self._last_bs_req_time is not None:
-                elapsed_since_last_bs_req = (time.monotonic()
-                                             - self._last_bs_req_time)
-            remaining_holdoff = max(0, timeout - elapsed_since_last_bs_req)
+            remaining_holdoff = max(0, timeout
+                                    - (time.monotonic() - wait_started))
 
             # wait for holdoff to pass before client sends BS request
             quiet_period = max(0, remaining_holdoff - 2)
@@ -91,7 +89,6 @@ class BootstrapHoldoff:
 
             self.assertMsgEqual(Lwm2mRequestBootstrap(endpoint_name=DEMO_ENDPOINT_NAME),
                                 bs_req)
-            self._last_bs_req_time = time.monotonic()
             self.bootstrap_server.send(Lwm2mChanged.matching(bs_req)())
 
         def send_bs_finish(self, err_code=None):
@@ -150,6 +147,54 @@ class BootstrapIncrementHoldOffTime(BootstrapHoldoff.Test):
             if (holdoff > holdoff_cap):
                 holdoff = holdoff_cap
 
+        self.request_demo_shutdown()
+
+
+class BootstrapFinishTimeoutWithoutServerOperationsIncrementsHoldoff(BootstrapHoldoff.Test):
+    def setUp(self):
+        super().setUp(holdoff_s=3)
+
+    def runTest(self):
+        self.verify_bootstrap_schedule_time(3, 1.5)
+
+        # No Bootstrap operation follows the first Request Bootstrap response.
+        self.advance_demo_time(TxParams().exchange_lifetime() + 1)
+        self.assertIsNotNone(self.read_log_until_match(
+            b'Bootstrap Finish not received in time', timeout_s=5))
+        # The increased holdoff must elapse after the timeout is handled.
+        self.verify_bootstrap_schedule_time(6, 1.5)
+        self.request_demo_shutdown()
+
+
+class BootstrapFinishTimeoutRetriesWithHoldoff(BootstrapHoldoff.Test):
+    def setUp(self):
+        super().setUp(holdoff_s=3)
+
+    def runTest(self):
+        self.verify_bootstrap_schedule_time(3, 1.5)
+
+        # Leave an incomplete Security instance in the first transaction. If
+        # timeout recovery does not roll it back, the next Finish will fail.
+        incomplete_write = Lwm2mWrite(
+            '/%d/43' % OID.Security,
+            TLV.make_resource(RID.Security.ServerURI,
+                              'coap://127.0.0.1:5683').serialize(),
+            format=coap.ContentFormat.APPLICATION_LWM2M_TLV)
+        self.bootstrap_server.send(incomplete_write)
+        self.assertMsgEqual(Lwm2mChanged.matching(incomplete_write)(),
+                            self.bootstrap_server.recv())
+
+        # Advance time so that Bootstrap times out.
+        self.advance_demo_time(TxParams().exchange_lifetime() + 1)
+        self.assertIsNotNone(self.read_log_until_match(
+            b'Bootstrap Finish not received in time', timeout_s=5))
+        # The new holdoff starts with the scheduling log.
+        self.verify_bootstrap_schedule_time(6, 1.5)
+        for write in (self.BS_WRITE, self.BS_SERVER_WRITE):
+            self.bootstrap_server.send(write)
+            self.assertMsgEqual(Lwm2mChanged.matching(write)(),
+                                self.bootstrap_server.recv())
+        self.send_bs_finish()
         self.request_demo_shutdown()
 
 

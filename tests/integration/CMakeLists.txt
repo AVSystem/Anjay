@@ -58,6 +58,12 @@ foreach(TEST_CASE_ENTRY IN LISTS RUNTEST_LIST_OUTPUT)
         # The longest test is 5 minutes, so set the timeout to 6 minutes
         set_property(TEST ${INTEGRATION_TEST_PREFIX}${TEST_CASE_ENTRY} PROPERTY TIMEOUT 360)
 
+        # These tests use fixed server ports from the legacy files so run them sequentially
+        if(TEST_CASE_ENTRY MATCHES "^default\\.legacy_persistence\\.")
+            set_property(TEST ${INTEGRATION_TEST_PREFIX}${TEST_CASE_ENTRY}
+                         PROPERTY RESOURCE_LOCK legacy_persistence_ports)
+        endif()
+
         add_valgrind(${INTEGRATION_TEST_PREFIX}${TEST_CASE_ENTRY})
     endif()
 endforeach()
@@ -69,7 +75,6 @@ endif()
 set(PYMBEDTLS_SRC_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../tools/test-framework-tools/pymbedtls")
 
 add_custom_target(pymbedtls COMMAND
-                  env "MBEDTLS_ROOT_DIR=${MBEDTLS_ROOT_DIR}"
                   python3 -m pip install "${PYMBEDTLS_SRC_DIR}")
 
 set(WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")

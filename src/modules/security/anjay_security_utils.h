@@ -35,48 +35,37 @@ int _anjay_sec_validate_security_mode(int32_t security_mode);
 int _anjay_sec_fetch_short_server_id(anjay_unlocked_input_ctx_t *ctx,
                                      anjay_ssid_t *out);
 
-#if defined(ANJAY_WITH_SECURITY_STRUCTURED)
+#ifdef ANJAY_WITH_SECURITY_STRUCTURED
 int _anjay_sec_init_certificate_chain_resource(
         sec_key_or_data_t *out_resource,
-        sec_key_or_data_type_t type,
         const avs_crypto_certificate_chain_info_t *in_value);
 
 int _anjay_sec_init_private_key_resource(
         sec_key_or_data_t *out_resource,
-        sec_key_or_data_type_t type,
         const avs_crypto_private_key_info_t *in_value);
-#endif /* defined(ANJAY_WITH_SECURITY_STRUCTURED) ||             \
-          (defined(ANJAY_WITH_MODULE_SECURITY_ENGINE_SUPPORT) && \
-          defined(AVS_COMMONS_WITH_AVS_CRYPTO_PKI_ENGINE)) */
 
-#if defined(ANJAY_WITH_SECURITY_STRUCTURED)
 int _anjay_sec_init_psk_identity_resource(
         sec_key_or_data_t *out_resource,
-        sec_key_or_data_type_t type,
         const avs_crypto_psk_identity_info_t *in_value);
 
 int _anjay_sec_init_psk_key_resource(sec_key_or_data_t *out_resource,
-                                     sec_key_or_data_type_t type,
                                      const avs_crypto_psk_key_info_t *in_value);
-#endif /* defined(ANJAY_WITH_SECURITY_STRUCTURED) ||             \
-          (defined(ANJAY_WITH_MODULE_SECURITY_ENGINE_SUPPORT) && \
-          defined(AVS_COMMONS_WITH_AVS_CRYPTO_PSK_ENGINE)) */
+#endif // ANJAY_WITH_SECURITY_STRUCTURED
 
-void _anjay_sec_key_or_data_cleanup(sec_key_or_data_t *value,
-                                    bool remove_from_engine);
+/** Releases RAM owned by this reference. HSM records and files stay unchanged.
+ */
+void _anjay_sec_key_or_data_cleanup(sec_key_or_data_t *value);
 
 /**
- * Frees all resources held in the @p instance.
+ * Frees RAM held in the @p instance.
  */
-void _anjay_sec_destroy_instance_fields(sec_instance_t *instance,
-                                        bool remove_from_engine);
+void _anjay_sec_destroy_instance_fields(sec_instance_t *instance);
 
 /**
- * Frees all resources held in instances from the @p instances_ptr list,
- * and the list itself.
+ * Frees RAM held in instances from the @p instances_ptr list and the list
+ * itself.
  */
-void _anjay_sec_destroy_instances(AVS_LIST(sec_instance_t) *instances_ptr,
-                                  bool remove_from_engine);
+void _anjay_sec_destroy_instances(AVS_LIST(sec_instance_t) *instances_ptr);
 
 /**
  * Clones all instances of the given Security Object @p repr . Return NULL

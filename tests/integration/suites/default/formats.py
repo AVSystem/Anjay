@@ -66,6 +66,21 @@ class BadFormatOnResponseTest(FormatTest.Test):
                            expect_error_code=coap.Code.RES_NOT_ACCEPTABLE)
 
 
+class ObserveUnsupportedFormat(test_suite.Lwm2mSingleServerTest,
+                               test_suite.Lwm2mDmOperations):
+    def runTest(self):
+        path = ResPath.Device.Manufacturer
+        unsupported_format = FormatTest.UNSUPPORTED_FORMAT
+
+        # A normal Read rejects this format. Observe should reject it too.
+        self.read_path(self.serv, path, accept=unsupported_format,
+                       expect_error_code=coap.Code.RES_NOT_ACCEPTABLE)
+        response = self.observe_path(self.serv, path, accept=unsupported_format,
+                                     expect_error_code=coap.Code.RES_NOT_ACCEPTABLE)
+        # A rejected Observe request must not return an Observe option.
+        self.assertFalse(response.get_options(coap.Option.OBSERVE))
+
+
 class PlaintextWritesTest(FormatTest.Test):
     def runTest(self):
         self.run_write_scenario(format=coap.ContentFormat.TEXT_PLAIN,

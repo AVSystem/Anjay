@@ -9,8 +9,6 @@
 
 import unittest
 
-import pymbedtls
-
 from framework.lwm2m_test import *
 from framework_tools.lwm2m.coap.server_with_proxy import *
 from suites.default.retransmissions import RetransmissionTest
@@ -67,15 +65,15 @@ from suites.default.retransmissions import RetransmissionTest
 #       |                                                         |
 #       |    <---------------- 2.04 Changed -------------------   |
 #
-@unittest.skipIf(not pymbedtls.Context.supports_connection_id(),
-                 "connection_id support is not enabled in pymbedtls")
 class DtlsConnectionIdTest(test_suite.Lwm2mDtlsSingleServerTest,
                            test_suite.Lwm2mDmOperations):
     CONNECTION_ID_VALUE = 'something'
 
     def setUp(self, extra_cmdline_args=[], **kwargs):
+        self.skipIfConnectionIDUnavailable()
         if '--use-connection-id' not in extra_cmdline_args:
             extra_cmdline_args.insert(0, '--use-connection-id')
+
         server = Lwm2mServer(CoapServerWithProxy(psk_identity=self.PSK_IDENTITY,
                                                  psk_key=self.PSK_KEY,
                                                  connection_id=self.CONNECTION_ID_VALUE))

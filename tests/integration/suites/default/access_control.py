@@ -19,8 +19,6 @@ from . import bootstrap_server
 # Also SSID=2 is the master, and SSID=1 is his slave, it can do things allowed
 # only by SSID=2, and this test set shall check that this is indeed the case.
 
-g = SequentialMsgIdGenerator(1)
-
 # We'd love to keep instance id in some reasonable bound before we dive into
 # a solution that makes use of discover and so on.
 IID_BOUND = 64

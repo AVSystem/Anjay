@@ -1,0 +1,55 @@
+# Copyright 2017-2026 AVSystem <avsystem@avsystem.com>
+# AVSystem Anjay LwM2M SDK
+# All rights reserved.
+#
+# Licensed under AVSystem Anjay LwM2M Client SDK - Non-Commercial License.
+# See the attached LICENSE file for details.
+
+name: Documentation issue
+description: Report incorrect, unclear or missing Anjay documentation
+title: "[DOCS] "
+labels: ["documentation"]
+assignees: []
+
+body:
+  - type: textarea
+    id: documentation-location
+    attributes:
+      label: Documentation location
+      description: |
+        Link to the affected page or provide the file path and section.
+        For missing documentation, describe where you expected to find it.
+    validations:
+      required: true
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+      description: Describe what is incorrect, unclear, outdated or missing.
+    validations:
+      required: true
+
+  - type: textarea
+    id: suggested-improvement
+    attributes:
+      label: Suggested improvement
+      description: Describe how the documentation could be improved, if you have a suggestion.
+    validations:
+      required: false
+
+  - type: input
+    id: anjay-version
+    attributes:
+      label: Anjay version
+      description: Provide the relevant Anjay version or commit hash, if applicable.
+    validations:
+      required: false
+
+  - type: textarea
+    id: additional-context
+    attributes:
+      label: Additional context
+      description: Add any examples, screenshots or related links that help explain the issue.
+    validations:
+      required: false

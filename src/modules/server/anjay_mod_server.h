@@ -14,6 +14,8 @@
 #include <anjay_modules/anjay_utils_core.h>
 #include <anjay_modules/dm/anjay_modules.h>
 
+#include <avsystem/commons/avs_persistence.h>
+
 VISIBILITY_PRIVATE_HEADER_BEGIN
 
 typedef enum {
@@ -83,7 +85,9 @@ typedef struct {
     const anjay_unlocked_dm_object_def_t *def;
     AVS_LIST(server_instance_t) instances;
     AVS_LIST(server_instance_t) saved_instances;
+    // used for transactions and persistence
     bool modified_since_persist;
+    // used only for transactions
     bool saved_modified_since_persist;
     bool in_transaction;
 } server_repr_t;
@@ -95,6 +99,54 @@ static inline void _anjay_serv_mark_modified(server_repr_t *repr) {
 static inline void _anjay_serv_clear_modified(server_repr_t *repr) {
     repr->modified_since_persist = false;
 }
+
+/**
+ * Attempts to restore Server Object Instances from specified @p restore_ctx.
+ *
+ * Note: if restore fails, then Server Object will be left untouched, on
+ * success though all Instances stored within the Object will be purged.
+ *
+ * @param anjay         Anjay instance with Server Object installed.
+ * @param restore_ctx   Persistence context to use.
+ * @return AVS_OK in case of success, or an error code.
+ */
+avs_error_t
+_anjay_server_object_restore(anjay_unlocked_t *anjay,
+                             avs_persistence_context_t *restore_ctx);
+
+/**
+ * Dumps Server Object Instances using the @p persist_ctx.
+ *
+ * @param anjay         Anjay instance with Server Object installed.
+ * @param persist_ctx   Persistence context to use.
+ * @return AVS_OK in case of success, or an error code.
+ */
+avs_error_t
+_anjay_server_object_persist(anjay_unlocked_t *anjay,
+                             avs_persistence_context_t *persist_ctx);
+
+/**
+ * Attempts to restore Server Object Instances from specified @p restore_ctx.
+ *
+ * On success, replaces the current instances with the restored instances and
+ * clears the modified-since-persist flag. On failure, the current instances may
+ * have been removed or changed; this function does not restore the old state.
+ *
+ * The caller must hold the Anjay instance mutex and manage the transaction:
+ * begin before restoring, validate and commit on success, or roll back on
+ * failure. This function does not validate the restored object or manage its
+ * transaction snapshot.
+ *
+ * @param anjay         Anjay instance with Server Object installed.
+ * @param restore_ctx   Persistence context to use.
+ * @return AVS_OK in case of success, or an error code.
+ */
+avs_error_t
+_anjay_server_object_restore(anjay_unlocked_t *anjay,
+                             avs_persistence_context_t *restore_ctx);
+void _anjay_server_object_mark_persisted(anjay_unlocked_t *anjay);
+
+bool _anjay_server_object_is_modified(anjay_unlocked_t *anjay);
 
 #define server_log(level, ...) _anjay_log(server, level, __VA_ARGS__)
 

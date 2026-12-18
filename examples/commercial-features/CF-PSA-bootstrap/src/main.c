@@ -1,10 +1,15 @@
 #include <anjay/anjay.h>
 #include <anjay/security.h>
 #include <anjay/server.h>
+#include <avsystem/commons/avs_errno.h>
 #include <avsystem/commons/avs_log.h>
 
+#include <inttypes.h>
 #include <signal.h>
-#include <time.h>
+#include <stdio.h>
+#include <string.h>
+
+#define HSM_MAX_LOGICAL_SLOTS 8
 
 static anjay_t *volatile g_anjay;
 
@@ -14,56 +19,54 @@ void signal_handler(int signum) {
     }
 }
 
-const char HSM_ALPHABET[] = "0123456789abcdef";
-const char HSM_TEMPLATE[] = "kid=0x0000....";
-
-static const char *generate_hsm_address(anjay_iid_t iid,
-                                        anjay_ssid_t ssid,
-                                        const void *data,
-                                        size_t data_size,
-                                        void *arg) {
-    (void) iid;
-    (void) ssid;
-    (void) data;
-    (void) data_size;
+static avs_error_t hsm_query_mapper(const char **out_address,
+                                    const anjay_hsm_query_t *query,
+                                    void *arg) {
     (void) arg;
-
-    static size_t offset = 0ul;
-    static char buffer[1024];
-
-    if (offset + sizeof(HSM_TEMPLATE) > sizeof(buffer)) {
-        avs_log(tutorial, ERROR, "Wrong HSM address");
-        return NULL;
+    unsigned kind_offset;
+    switch (query->kind) {
+    case ANJAY_HSM_QUERY_KIND_SECURITY_PSK:
+        kind_offset = 0;
+        break;
+    case ANJAY_HSM_QUERY_KIND_SECURITY_PSK_IDENTITY:
+        kind_offset = 2;
+        break;
+    default:
+        return ANJAY_ERR_HSM_NO_OFFLOAD;
     }
 
-    static avs_rand_seed_t SEED;
-    if (!SEED) {
-        SEED = (avs_rand_seed_t) time(NULL);
+    // Both partitions are available for slots 0 through 7, for each kind.
+    if (query->args.security.slot >= HSM_MAX_LOGICAL_SLOTS) {
+        return avs_errno(AVS_ENOSPC);
     }
 
-    char *result = buffer + offset;
-    offset += sizeof(HSM_TEMPLATE);
-    strcpy(result, HSM_TEMPLATE);
-
-    for (int i = 0; result[i]; i++) {
-        if (result[i] == '.') {
-            result[i] = HSM_ALPHABET[(size_t) avs_rand_r(&SEED)
-                                     % (sizeof(HSM_ALPHABET) - 1)];
-        }
-    }
-
-    return result;
+    // Reserve four consecutive IDs per zero-based slot above the old random
+    // ID range. Each slot starts at 0x10000 + 4 * slot:
+    // ID        Credential             Partition
+    // 0x10000   PSK, slot 0            A
+    // 0x10001   PSK, slot 0            B
+    // 0x10002   PSK identity, slot 0   A
+    // 0x10003   PSK identity, slot 0   B
+    // 0x10004   PSK, slot 1            A
+    // 0x10005   PSK, slot 1            B
+    // 0x10006   PSK identity, slot 1   A
+    // 0x10007   PSK identity, slot 1   B
+    // Calculate in 32 bits so the highest uint16_t slot cannot wrap on a
+    // target with 16-bit unsigned int.
+    uint32_t key_id =
+            UINT32_C(0x10000) + 4u * (uint32_t) query->args.security.slot
+            + kind_offset
+            + (query->partition == ANJAY_HSM_QUERY_PARTITION_B ? 1u : 0u);
+    static char buffer[sizeof("kid=0x00000000")];
+    snprintf(buffer, sizeof(buffer), "kid=0x%08" PRIx32, key_id);
+    *out_address = buffer;
+    return AVS_OK;
 }
-
-static const anjay_security_hsm_configuration_t HSM_CONFIG = {
-    .psk_identity_cb = generate_hsm_address,
-    .psk_key_cb = generate_hsm_address
-};
 
 // Installs Security Object and adds its instance for the bootstrap server.
 static int
 setup_security_object(anjay_t *anjay, const char *identity, const char *key) {
-    if (anjay_security_object_install_with_hsm(anjay, &HSM_CONFIG)) {
+    if (anjay_security_object_install(anjay)) {
         return -1;
     }
 
@@ -91,7 +94,7 @@ setup_security_object(anjay_t *anjay, const char *identity, const char *key) {
 int main(int argc, char *argv[]) {
     int result = 0;
 
-    if (argc != 2) {
+    if (argc != 3) {
         avs_log(tutorial, ERROR, "usage: %s PSK_IDENTITY PSK_KEY", argv[0]);
         avs_log(tutorial, INFO,
                 "note: PSK_IDENTITY is used also as an endpoint name");
@@ -104,6 +107,7 @@ int main(int argc, char *argv[]) {
         .endpoint_name = argv[1],
         .in_buffer_size = 4000,
         .out_buffer_size = 4000,
+        .hsm_query_mapper = hsm_query_mapper,
     };
 
     g_anjay = anjay_new(&config);

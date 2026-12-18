@@ -131,8 +131,8 @@ Anjay uses default values as specified in the `Section 4.8 of RFC7252
 +-----------------------+---------------+-----------------------------------------------------+
 
 
-Meaning of each parameter, calculations of timeouts and the number of retransmissions
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+Meaning of each parameter
+~~~~~~~~~~~~~~~~~~~~~~~~~
 
 ``ACK_RANDOM_FACTOR``
 ^^^^^^^^^^^^^^^^^^^^^
@@ -204,12 +204,39 @@ value than the default of 1.
 Higher values may be useful when writing applications using the low-level CoAP
 APIs.
 
+Retransmission timing and derived parameters
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The transmission parameters above determine the retransmission intervals and
+the maximum time the sender waits before giving up on message delivery.
+
 Exponential back-off
 ^^^^^^^^^^^^^^^^^^^^
 
 After waiting for a response for ``t`` seconds , the wait time for the next
 retransmission (in the absence of response) would be ``2 * t`` seconds. In
 other words, retransmissions are performed with exponential back-off.
+
+.. _coap-max-transmit-wait:
+
+``MAX_TRANSMIT_WAIT``
+^^^^^^^^^^^^^^^^^^^^^
+
+``MAX_TRANSMIT_WAIT`` is the maximum time from the first transmission of a
+confirmable CoAP message until the sender gives up on receiving an
+acknowledgement or reset. It includes all retransmission intervals and the
+waiting period after the last retransmission.
+
+It is derived from the transmission parameters described above, rather than
+configured directly, according to `Section 4.8.2 of RFC 7252
+<https://tools.ietf.org/html/rfc7252#section-4.8.2>`_:
+
+.. code-block:: none
+
+    MAX_TRANSMIT_WAIT = ACK_TIMEOUT * (2^(MAX_RETRANSMIT + 1) - 1) * ACK_RANDOM_FACTOR
+
+With the default values, this is ``2 * (2^5 - 1) * 1.5 = 93`` seconds.
+Anjay also uses this value as the UDP listening period in Queue Mode.
 
 Example configuration
 ~~~~~~~~~~~~~~~~~~~~~

@@ -90,6 +90,7 @@ public:
                            py::object handshake_timeouts_s_,
                            bool py_connect);
     void send(const std::string &data);
+    void send_alert(unsigned char level, unsigned char description);
     py::bytes recv(int);
     py::bytes peer_cert();
 

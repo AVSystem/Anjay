@@ -15,7 +15,9 @@
 #    include <stdlib.h>
 #    include <string.h>
 
+#    include <anjay_modules/anjay_dm_utils.h>
 #    include <anjay_modules/anjay_io_utils.h>
+#    include <anjay_modules/anjay_utils_core.h>
 
 #    include "anjay_mod_security.h"
 #    include "anjay_security_transaction.h"
@@ -146,14 +148,14 @@ static int add_instance(sec_repr_t *repr,
     if (instance->public_cert.desc.source != AVS_CRYPTO_DATA_SOURCE_EMPTY) {
         if (_anjay_sec_init_certificate_chain_resource(
                     &new_instance->public_cert_or_psk_identity,
-                    SEC_KEY_AS_KEY_EXTERNAL, &instance->public_cert)) {
+                    &instance->public_cert)) {
             goto error;
         }
     } else if (instance->psk_identity.desc.source
                != AVS_CRYPTO_DATA_SOURCE_EMPTY) {
         if (_anjay_sec_init_psk_identity_resource(
                     &new_instance->public_cert_or_psk_identity,
-                    SEC_KEY_AS_KEY_EXTERNAL, &instance->psk_identity)) {
+                    &instance->psk_identity)) {
             goto error;
         }
     } else
@@ -186,14 +188,12 @@ static int add_instance(sec_repr_t *repr,
     if (instance->private_key.desc.source != AVS_CRYPTO_DATA_SOURCE_EMPTY) {
         if (_anjay_sec_init_private_key_resource(
                     &new_instance->private_cert_or_psk_key,
-                    SEC_KEY_AS_KEY_EXTERNAL,
                     &instance->private_key)) {
             goto error;
         }
     } else if (instance->psk_key.desc.source != AVS_CRYPTO_DATA_SOURCE_EMPTY) {
         if (_anjay_sec_init_psk_key_resource(
                     &new_instance->private_cert_or_psk_key,
-                    SEC_KEY_AS_KEY_EXTERNAL,
                     &instance->psk_key)) {
             goto error;
         }
@@ -289,7 +289,7 @@ static int add_instance(sec_repr_t *repr,
     return 0;
 
 error:
-    _anjay_sec_destroy_instances(&new_instance, true);
+    _anjay_sec_destroy_instances(&new_instance);
     return -1;
 }
 
@@ -298,7 +298,9 @@ static int del_instance(sec_repr_t *repr, anjay_iid_t iid) {
     AVS_LIST_FOREACH_PTR(it, &repr->instances) {
         if ((*it)->iid == iid) {
             AVS_LIST(sec_instance_t) element = AVS_LIST_DETACH(it);
-            _anjay_sec_destroy_instances(&element, true);
+            // During a transaction, saved_instances keeps protected HSM
+            // references.
+            _anjay_sec_destroy_instances(&element);
             _anjay_sec_mark_modified(repr);
             return 0;
         }
@@ -382,18 +384,18 @@ find_cipher_instance(AVS_LIST(sec_cipher_instance_t) instances,
 }
 #    endif // ANJAY_WITH_LWM2M11
 
-static int ret_sec_key_or_data(anjay_unlocked_output_ctx_t *ctx,
+static int ret_sec_key_or_data(anjay_unlocked_t *anjay,
+                               anjay_unlocked_output_ctx_t *ctx,
                                const sec_key_or_data_t *res) {
+    (void) anjay;
     switch (res->type) {
     case SEC_KEY_AS_DATA:
         return _anjay_ret_bytes_unlocked(ctx, res->value.data.data,
                                          res->value.data.size);
-#    if defined(ANJAY_WITH_SECURITY_STRUCTURED)
+#    ifdef ANJAY_WITH_SECURITY_STRUCTURED
     case SEC_KEY_AS_KEY_EXTERNAL:
-    case SEC_KEY_AS_KEY_OWNED:
         return _anjay_ret_security_info_unlocked(ctx, &res->value.key.info);
-#    endif /* defined(ANJAY_WITH_SECURITY_STRUCTURED) || \
-              defined(ANJAY_WITH_MODULE_SECURITY_ENGINE_SUPPORT) */
+#    endif // ANJAY_WITH_SECURITY_STRUCTURED
     default:
         AVS_UNREACHABLE("invalid value of sec_key_or_data_type_t");
         return ANJAY_ERR_INTERNAL;
@@ -406,7 +408,6 @@ static int sec_read(anjay_unlocked_t *anjay,
                     anjay_rid_t rid,
                     anjay_riid_t riid,
                     anjay_unlocked_output_ctx_t *ctx) {
-    (void) anjay;
     (void) riid;
 #    ifdef ANJAY_WITH_LWM2M11
     assert(riid == ANJAY_ID_INVALID || rid == SEC_RES_DTLS_TLS_CIPHERSUITE);
@@ -428,9 +429,10 @@ static int sec_read(anjay_unlocked_t *anjay,
         return _anjay_ret_bytes_unlocked(ctx, inst->server_public_key.data,
                                          inst->server_public_key.size);
     case SEC_RES_PK_OR_IDENTITY:
-        return ret_sec_key_or_data(ctx, &inst->public_cert_or_psk_identity);
+        return ret_sec_key_or_data(anjay, ctx,
+                                   &inst->public_cert_or_psk_identity);
     case SEC_RES_SECRET_KEY:
-        return ret_sec_key_or_data(ctx, &inst->private_cert_or_psk_key);
+        return ret_sec_key_or_data(anjay, ctx, &inst->private_cert_or_psk_key);
     case SEC_RES_SHORT_SERVER_ID:
         return _anjay_ret_i64_unlocked(ctx, (int32_t) inst->ssid);
     case SEC_RES_CLIENT_HOLD_OFF_TIME:
@@ -480,7 +482,7 @@ find_or_create_cipher_instance(AVS_LIST(sec_cipher_instance_t) *instances,
 
 static int fetch_sec_key_or_data(anjay_unlocked_input_ctx_t *ctx,
                                  sec_key_or_data_t *res) {
-    _anjay_sec_key_or_data_cleanup(res, true);
+    _anjay_sec_key_or_data_cleanup(res);
     assert(res->type == SEC_KEY_AS_DATA);
     assert(!res->prev_ref);
     assert(!res->next_ref);
@@ -716,7 +718,7 @@ static int sec_instance_reset(anjay_unlocked_t *anjay,
     sec_instance_t *inst = find_instance(_anjay_sec_get(obj_ptr), iid);
     assert(inst);
 
-    _anjay_sec_destroy_instance_fields(inst, true);
+    _anjay_sec_destroy_instance_fields(inst);
     init_instance(inst, iid);
     return 0;
 }
@@ -765,9 +767,10 @@ int anjay_security_object_add_instance(
     const anjay_dm_installed_object_t *obj_ptr =
             _anjay_dm_find_object_by_oid(_anjay_get_dm(anjay), SECURITY.oid);
     sec_repr_t *repr = obj_ptr ? _anjay_sec_get(*obj_ptr) : NULL;
-    if (!repr) {
+    if (_anjay_dm_transaction_in_progress(anjay)) {
+        security_log(ERROR, _("transaction is active"));
+    } else if (!repr) {
         security_log(ERROR, _("Security object is not registered"));
-        retval = -1;
     } else {
         const bool modified_since_persist = repr->modified_since_persist;
         if (!(retval = add_instance(repr, instance, inout_iid))
@@ -784,6 +787,9 @@ int anjay_security_object_add_instance(
             if (_anjay_notify_instances_changed_unlocked(anjay, SECURITY.oid)) {
                 security_log(WARNING, _("Could not schedule socket reload"));
             }
+#    ifdef AVS_COMMONS_WITH_AVS_PERSISTENCE
+            retval = _anjay_persistence_schedule_store_state(anjay);
+#    endif // AVS_COMMONS_WITH_AVS_PERSISTENCE
         }
     }
     ANJAY_MUTEX_UNLOCK(anjay_locked);
@@ -793,56 +799,55 @@ int anjay_security_object_add_instance(
 static void security_delete(void *repr_) {
     sec_repr_t *repr = (sec_repr_t *) repr_;
     if (repr->in_transaction) {
-        _anjay_sec_destroy_instances(&repr->instances, true);
-        _anjay_sec_destroy_instances(&repr->saved_instances,
-                                     repr->saved_modified_since_persist);
+        _anjay_sec_destroy_instances(&repr->instances);
+        _anjay_sec_destroy_instances(&repr->saved_instances);
     } else {
         assert(!repr->saved_instances);
-        _anjay_sec_destroy_instances(&repr->instances,
-                                     repr->modified_since_persist);
+        _anjay_sec_destroy_instances(&repr->instances);
     }
     // NOTE: repr itself will be freed when cleaning the objects list
 }
 
-void anjay_security_object_purge(anjay_t *anjay_locked) {
+int anjay_security_object_purge(anjay_t *anjay_locked) {
     assert(anjay_locked);
+    int result = -1;
     ANJAY_MUTEX_LOCK(anjay, anjay_locked);
     const anjay_dm_installed_object_t *sec_obj =
             _anjay_dm_find_object_by_oid(_anjay_get_dm(anjay), SECURITY.oid);
     sec_repr_t *repr = sec_obj ? _anjay_sec_get(*sec_obj) : NULL;
 
-    if (!repr) {
-        security_log(ERROR, _("Security object is not registered"));
+    if (_anjay_dm_transaction_in_progress(anjay)) {
+        security_log(ERROR, _("transaction is active"));
+    } else if (!repr || !repr->instances) {
+        // A missing or empty object needs no persistence job.
+        result = 0;
     } else {
-        if (repr->instances) {
-            _anjay_sec_mark_modified(repr);
-        }
-        _anjay_sec_destroy_instances(&repr->saved_instances, true);
-        _anjay_sec_destroy_instances(&repr->instances, true);
+        _anjay_sec_mark_modified(repr);
+        _anjay_sec_destroy_instances(&repr->saved_instances);
+        _anjay_sec_destroy_instances(&repr->instances);
         if (_anjay_notify_instances_changed_unlocked(anjay, SECURITY.oid)) {
             security_log(WARNING, _("Could not schedule socket reload"));
         }
+#    ifdef AVS_COMMONS_WITH_AVS_PERSISTENCE
+        result = _anjay_persistence_schedule_store_state(anjay);
+#    else
+        result = 0;
+#    endif // AVS_COMMONS_WITH_AVS_PERSISTENCE
     }
     ANJAY_MUTEX_UNLOCK(anjay_locked);
+    return result;
 }
 
-bool anjay_security_object_is_modified(anjay_t *anjay_locked) {
-    assert(anjay_locked);
+bool _anjay_security_object_is_modified(anjay_unlocked_t *anjay) {
     bool result = false;
-    ANJAY_MUTEX_LOCK(anjay, anjay_locked);
     const anjay_dm_installed_object_t *sec_obj =
             _anjay_dm_find_object_by_oid(_anjay_get_dm(anjay), SECURITY.oid);
     if (!sec_obj) {
         security_log(ERROR, _("Security object is not registered"));
     } else {
         sec_repr_t *repr = _anjay_sec_get(*sec_obj);
-        if (repr->in_transaction) {
-            result = repr->saved_modified_since_persist;
-        } else {
-            result = repr->modified_since_persist;
-        }
+        result = repr->modified_since_persist;
     }
-    ANJAY_MUTEX_UNLOCK(anjay_locked);
     return result;
 }
 

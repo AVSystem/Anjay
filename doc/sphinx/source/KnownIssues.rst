@@ -11,6 +11,13 @@ Known Issues
 
 .. contents:: :local:
 
+Standalone Security and Server objects
+--------------------------------------
+
+Standalone Security and Server Objects support is suspended in Anjay 4.0.0.
+Please contact AVSystem for further information.
+
+
 Non valid hostname may appear in SNI extension
 ----------------------------------------------
 
@@ -145,3 +152,17 @@ and the library allows them to be implemented in a way that satisfies the rules
 mentioned above. It is also worth noting that version 1.2 of the specification is
 more permissive in this regard, and the implementation of Anjay's internal
 objects is correct with respect to that version.
+
+Public API calls require event loop iteration for synchronization
+-----------------------------------------------------------------
+
+When calling Anjay's API that change Data Model (objects API, such as
+``anjay_server_object_set_lifetime()`` or Attribute Storage API, such as
+``anjay_attr_storage_set_object_attrs()``), persistence is not triggered within
+these functions. They schedule the persistence job that is executed in the next
+event loop iteration instead. It is desigend this way to avoid multiple
+(incomplete) snapshots creation during provisioning.
+
+``anjay_security_object_purge()`` is a special case. Since this function modifies
+credentials managed by Anjay, event loop iteration that synchronizes Anjay
+state **must be executed** prior to any subsequent Security Object API calls.

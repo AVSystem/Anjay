@@ -119,6 +119,15 @@ Anjay clients: *token*, *pin* and *label* (or *id* instead of label). In such
 case, the PKCS11 query looks like:
 ``pkcs11:token=TOKEN;object=LABEL;pin-value=PIN``.
 
+.. note::
+
+    The addresses and ID ranges used in the examples, such as
+    ``0x10000000`` and ``0x20000000``, are illustrative. Choose addresses
+    suitable for your HSM backend and device, taking into account its
+    supported identifiers and other objects already stored there. For managed
+    credentials, follow the mapping and reservation rules described below.
+    When migrating existing state, keep its referenced HSM objects accessible
+    at their original addresses.
 
 Using security objects already stored in HSM
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -251,8 +260,8 @@ And in the similar way, we can use PSA for keeping credentials for the PSK mode
     };
 
 
-Storing and removing objects from HSM
-^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+Storing objects on HSM
+^^^^^^^^^^^^^^^^^^^^^^
 
 .. note::
 
@@ -269,57 +278,12 @@ certificates in the HSM:
 
 * ``avs_crypto_pki_engine_certificate_store()``
 
-and corresponding functions for their removal:
-
-* ``avs_crypto_pki_engine_key_rm()``,
-
-* ``avs_crypto_pki_engine_certificate_rm()``.
-
 An example of how they can be used to manage PKI objects is shown in
 CF-PSA-management example:
-
-.. highlight:: c
-.. snippet-source:: examples/commercial-features/CF-PSA-management/src/main.c
-
-    if (!strcmp(argv[2], "pkey")) {
-        if (avs_is_err(avs_crypto_pki_engine_key_rm(query))) {
-            avs_log(tutorial, ERROR, "Private key removal failed");
-            return -1;
-        }
-    } else if (!strcmp(argv[2], "certificate")) {
-        if (avs_is_err(avs_crypto_pki_engine_certificate_rm(query))) {
-            avs_log(tutorial, ERROR, "Certificate removal failed");
-            return -1;
-        }
-    } else if (!strcmp(argv[2], "psk_key")) {
-
-    // ...
-
-    if (!strcmp(argv[2], "pkey")) {
-        avs_crypto_private_key_info_t key_info =
-                avs_crypto_private_key_info_from_file(argv[4], NULL);
-        if (avs_is_err(avs_crypto_pki_engine_key_store(
-                    query, &key_info, NULL))) {
-            avs_log(tutorial, ERROR, "Storing private key failed");
-            return -1;
-        }
-    } else if (!strcmp(argv[2], "certificate")) {
-        avs_crypto_certificate_chain_info_t cert_info =
-                avs_crypto_certificate_chain_info_from_file(argv[4]);
-        if (avs_is_err(avs_crypto_pki_engine_certificate_store(
-                    query, &cert_info))) {
-            avs_log(tutorial, ERROR, "Storing certificate failed");
-            return -1;
-        }
-    } else if (!strcmp(argv[2], "psk_key")) {
 
 Analogous set of functions is also available for the PSK cryptography:
 
 * ``avs_crypto_psk_engine_key_store()``,
-
-* ``avs_crypto_psk_engine_identity_store()``,
-
-* ``avs_crypto_psk_engine_key_store()`` and
 
 * ``avs_crypto_psk_engine_identity_store()``.
 
@@ -330,210 +294,221 @@ In PKI engine API there are also functions for private key generation,
 prepare a certificate for it. This is done typically during the EST enrollment.
 Please see the EST feature documentation for more information on this topic.
 
-Use the HSM in the implicit way
-^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+Automatic credentials management
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 .. note::
 
     The full code for the following example can be found in the
-    ``examples/commercial-features/CF-PSA-boostrap`` directory in Anjay
-    sources. Note that to compile and run it, you need to have access to
-    a commercial version of Anjay that includes HSM feature.
+    ``examples/commercial-features/CF-PSA-bootstrap`` directory in Anjay
+    sources. To compile and run it, you need a commercial version of Anjay
+    that includes the HSM feature.
 
-An alternative, and probably more elegant, approach to store and use credentials
-on HSM is to use the function `anjay_security_object_install_with_hsm
-<../api/api_generated/function_security_8h_1ad7cf8eb206cabb407aad57777dc0a144.html>`_ to install the
-Security object and then use it in the same way as the standard one - it will
-move the provided credentials to HSM memory. This function, comparing to default
-`anjay_security_object_install
-<../api/api_generated/function_security_8h_1a5fffaeedfc5c2933e58ac1446fd0401d.html>`_, needs an
-additional argument - ``hsm_config`` which is basically a set of callbacks (and
-their arguments) required to generate the HSM adresses for new HSM objects:
+The examples above pass addresses of HSM objects explicitly or manage those
+objects through the engine API. Anjay can also store credentials received
+during Bootstrap or EST in the HSM. In this case, the application
+provides a callback that maps Anjay's requests to HSM addresses, while Anjay
+manages which credential is stored at each address.
 
+Slots and partitions
+""""""""""""""""""""
 
-.. highlight:: c
-.. snippet-source:: include_public/anjay/security.h
-    :commercial:
+Anjay identifies each managed credential by its *kind*. Some kinds may have
+more than one credential (e.g. different PSK key for Bootstrap and Management 
+Servers), so Anjay also assigns them numbered *logical slots*.
+Slot numbers start at 0 and are independent for each kind. A slot identifies
+one credential; it is not itself an HSM address.
 
-    /**
-    * Configuration of the callbacks for generating the query string addresses
-    * under which different kinds of security credentials will be stored on the
-    * hardware security engine.
-    */
-    typedef struct {
-        /**
-        * Callback function that will be called whenever a public client
-        * certificate needs to be stored in an external security engine.
-        *
-        * If NULL, public client certificates will be stored in main system memory
-        * unless explicitly requested via either EST or the <c>public_cert</c>
-        * field in @ref anjay_security_instance_t.
-        */
-        anjay_security_hsm_query_cb_t *public_cert_cb;
+Similarily to the classic :doc:`Anjay persistence<../AdvancedTopics/AT-Persistence>`,
+every logical slot has two *partitions*, A and B. These are two different HSM
+locations for the same credential.
 
-        /**
-        * Opaque argument that will be passed to the function configured in the
-        * <c>public_cert_cb</c> field.
-        *
-        * If <c>public_cert_cb</c> is NULL, this field is ignored.
-        */
-        void *public_cert_cb_arg;
+The application must reserve the mapped HSM locations for Anjay. It must not
+modify or remove objects at those locations itself, even if a partition is not
+currently active: Anjay may still need it to restore an earlier state. Anjay
+may leave objects in these locations after they are no longer referenced and
+reuse the locations for subsequent credentials. HSM objects explicitly
+provided by the application remain the application's responsibility.
 
-        /**
-        * Callback function that will be called whenever a client private key needs
-        * to be stored in an external security engine.
-        *
-        * If NULL, client private keys will be stored in main system memory unless
-        * explicitly requested via either EST or the <c>private_key</c> field in
-        * @ref anjay_security_instance_t.
-        */
-        anjay_security_hsm_query_cb_t *private_key_cb;
+The application registers the mapping callback in
+``anjay_configuration_t::hsm_query_mapper``
+when creating the Anjay object. Anjay calls it when it needs an HSM address.
+The ``anjay_hsm_query_t`` passed to the
+callback contains the credential kind, partition and, where applicable, the
+slot number. The available kinds are listed in ``anjay_hsm_query_kind_t``:
 
-        /**
-        * Opaque argument that will be passed to the function configured in the
-        * <c>private_key_cb</c> field.
-        *
-        * If <c>private_key_cb</c> is NULL, this field is ignored.
-        */
-        void *private_key_cb_arg;
+.. list-table::
+   :header-rows: 1
 
-        /**
-        * Callback function that will be called whenever a PSK identity for use
-        * with the main connection needs to be stored in an external security
-        * engine.
-        *
-        * If NULL, PSK identities for use with the main connection will be stored
-        * in main system memory unless explicitly requested via the
-        * <c>psk_identity</c> field in @ref anjay_security_instance_t.
-        */
-        anjay_security_hsm_query_cb_t *psk_identity_cb;
+   * - Credential kind
+     - Logical slots
+   * - EST private key and EST client certificate
+     - One slot for each kind. The query has no applicable slot-number argument.
+   * - EST CA certificates
+     - Consecutive slots starting at 0, one for each certificate in the set.
+   * - Security Object credentials, including keys, certificates, PSKs and
+       PSK identities
+     - Consecutive slots starting at 0, separately for each credential kind.
 
-        /**
-        * Opaque argument that will be passed to the function configured in the
-        * <c>psk_identity_cb</c> field.
-        *
-        * If <c>psk_identity_cb</c> is NULL, this field is ignored.
-        */
-        void *psk_identity_cb_arg;
+For kinds with numbered slots, the slot number is available in
+``query->args.est_ca_cert.slot`` or ``query->args.security.slot``.
 
-        /**
-        * Callback function that will be called whenever a PSK key for use with the
-        * main connection needs to be stored in an external security engine.
-        *
-        * If NULL, PSK keys for use with the main connection will be stored in main
-        * system memory unless explicitly requested via the <c>psk_key</c> field in
-        * @ref anjay_security_instance_t.
-        */
-        anjay_security_hsm_query_cb_t *psk_key_cb;
+.. important::
 
-        /**
-        * Opaque argument that will be passed to the function configured in the
-        * <c>psk_key_cb</c> field.
-        *
-        * If <c>psk_key_cb</c> is NULL, this field is ignored.
-        */
-        void *psk_key_cb_arg;
-    #    ifdef ANJAY_WITH_SMS
-        /**
-        * Callback function that will be called whenever a PSK identity for use
-        * with SMS binding needs to be stored in an external security engine.
-        *
-        * If NULL, PSK identities for use with SMS binding will be stored in main
-        * system memory unless explicitly requested via the <c>sms_psk_identity</c>
-        * field in @ref anjay_security_instance_t.
-        */
-        anjay_security_hsm_query_cb_t *sms_psk_identity_cb;
+    Even a credential kind with only one logical slot still needs both
+    partitions. The application maps each requested ``partition``
+    to a separate HSM location.
 
-        /**
-        * Opaque argument that will be passed to the function configured in the
-        * <c>sms_psk_identity_cb</c> field.
-        *
-        * If <c>sms_psk_identity_cb</c> is NULL, this field is ignored.
-        */
-        void *sms_psk_identity_cb_arg;
+Anjay chooses the slot and partition when it stores or updates a managed
+credential. The callback must return the same address for the same query
+across restarts and firmware updates, and different addresses for different
+queries. These addresses must also be separate from addresses supplied
+explicitly by the application, including references restored from older
+persistent state. See ``anjay_hsm_query_mapper_t`` for the complete callback
+contract.
 
-        /**
-        * Callback function that will be called whenever a PSK key for use with SMS
-        * binding needs to be stored in an external security engine.
-        *
-        * If NULL, PSK keys for use with SMS binding will be stored in main system
-        * memory unless explicitly requested via the <c>sms_psk_key</c> field in
-        * @ref anjay_security_instance_t.
-        */
-        anjay_security_hsm_query_cb_t *sms_psk_key_cb;
+.. important::
 
-        /**
-        * Opaque argument that will be passed to the function configured in the
-        * <c>sms_psk_key_cb</c> field.
-        *
-        * If <c>sms_psk_key_cb</c> is NULL, this field is ignored.
-        */
-        void *sms_psk_key_cb_arg;
-    #    endif // ANJAY_WITH_SMS
-    } anjay_security_hsm_configuration_t;
+    It is allowed to enable HSM offloading for a credential kind that was
+    previously handled in software, e.g., after a firmware update. However,
+    disabling HSM offloading for a credential kind that was previously offloaded
+    is not supported, as this may prevent Anjay from accessing credentials
+    already stored in the HSM.
 
+    The number of available slots may be increased, e.g., after a firmware
+    update, to accommodate additional credentials. However, it must not be
+    decreased, as doing so may prevent Anjay from accessing credentials
+    previously stored in higher-numbered slots.
 
-This approach is particularly useful when using Bootstrap server - in this case
-Anjay will automatically move the credentials received from the Bootstrap server
-to the HSM memory. This is what we can see in action in CF-PSA-boostrap example.
-As you can see, the changes we need to make are quite subtle:
+PSA bootstrap example
+"""""""""""""""""""""
+
+The ``CF-PSA-bootstrap`` example provides a PSK identity and key for its
+initial Bootstrap Server account. It configures the ``hsm_query_mapper``
+field before creating the Anjay object:
 
 .. highlight:: c
 .. snippet-source:: examples/commercial-features/CF-PSA-bootstrap/src/main.c
 
-    anjay_security_hsm_configuration_t HSM_CONFIG = {
-        .psk_identity_cb = generate_hsm_address,
-        .psk_key_cb = generate_hsm_address
+    const anjay_configuration_t config = {
+        .endpoint_name = argv[1],
+        .in_buffer_size = 4000,
+        .out_buffer_size = 4000,
+        .hsm_query_mapper = hsm_query_mapper,
     };
 
-    // ...
+The example installs the Security Object with the usual
+`anjay_security_object_install()
+<../api/api_generated/function_security_8h_1a5fffaeedfc5c2933e58ac1446fd0401d.html>`_
+function, supplies the initial credentials as buffers and adds the instance:
 
-    if (anjay_security_object_install_with_hsm(anjay, &HSM_CONFIG)) {
+.. highlight:: c
+.. snippet-source:: examples/commercial-features/CF-PSA-bootstrap/src/main.c
+
+    if (anjay_security_object_install(anjay)) {
         return -1;
     }
 
-Where ``generate_hsm_address`` is a function for PSA address generation, in this
-case pseudo-random:
+    const anjay_security_instance_t security_instance = {
+        .ssid = 1,
+        .server_uri = "coaps://eu.iot.avsystem.cloud:5694",
+        .bootstrap_server = true,
+        .security_mode = ANJAY_SECURITY_PSK,
+        .public_cert_or_psk_identity = identity,
+        .public_cert_or_psk_identity_size = strlen(identity),
+        .private_cert_or_psk_key = key,
+        .private_cert_or_psk_key_size = strlen(key)
+    };
+
+    // Anjay will assign Instance ID automatically
+    anjay_iid_t security_instance_id = ANJAY_ID_INVALID;
+    if (anjay_security_object_add_instance(anjay, &security_instance,
+                                           &security_instance_id)) {
+        return -1;
+    }
+
+When ``anjay_security_object_add_instance()`` validates this instance, Anjay
+calls the mapper for each nonempty PSK identity and key, stores them at the
+returned HSM addresses and keeps managed references to them. If the mapper
+returns ``ANJAY_ERR_HSM_NO_OFFLOAD`` for a credential kind, Anjay keeps its
+value in software instead.
+
+The mapper supports PSK keys and PSK identities. It provides eight slots for
+each kind, with separate PSA key IDs for both partitions:
 
 .. highlight:: c
 .. snippet-source:: examples/commercial-features/CF-PSA-bootstrap/src/main.c
 
-    static const char *generate_hsm_address(anjay_iid_t iid,
-                                            anjay_ssid_t ssid,
-                                            const void *data,
-                                            size_t data_size,
-                                            void *arg) {
-        (void) iid;
-        (void) ssid;
-        (void) data;
-        (void) data_size;
+    #define HSM_MAX_LOGICAL_SLOTS 8
+
+    // ...
+
+    static avs_error_t hsm_query_mapper(const char **out_address,
+                                        const anjay_hsm_query_t *query,
+                                        void *arg) {
         (void) arg;
-
-        static size_t offset = 0ul;
-        static char buffer[1024];
-
-        if (offset + sizeof(HSM_TEMPLATE) > sizeof(buffer)) {
-            avs_log(tutorial, ERROR, "Wrong HSM address");
-            return NULL;
+        unsigned kind_offset;
+        switch (query->kind) {
+        case ANJAY_HSM_QUERY_KIND_SECURITY_PSK:
+            kind_offset = 0;
+            break;
+        case ANJAY_HSM_QUERY_KIND_SECURITY_PSK_IDENTITY:
+            kind_offset = 2;
+            break;
+        default:
+            return ANJAY_ERR_HSM_NO_OFFLOAD;
         }
 
-        static avs_rand_seed_t SEED;
-        if (!SEED) {
-            SEED = (avs_rand_seed_t) time(NULL);
+        // Both partitions are available for slots 0 through 7, for each kind.
+        if (query->args.security.slot >= HSM_MAX_LOGICAL_SLOTS) {
+            return avs_errno(AVS_ENOSPC);
         }
 
-        char *result = buffer + offset;
-        offset += sizeof(HSM_TEMPLATE);
-        strcpy(result, HSM_TEMPLATE);
-
-        for (int i = 0; result[i]; i++) {
-            if (result[i] == '.') {
-                result[i] = HSM_ALPHABET[(size_t) avs_rand_r(&SEED)
-                                        % (sizeof(HSM_ALPHABET) - 1)];
-            }
-        }
-
-        return result;
+        // Reserve four consecutive IDs per zero-based slot above the old random
+        // ID range. Each slot starts at 0x10000 + 4 * slot:
+        // ID        Credential             Partition
+        // 0x10000   PSK, slot 0            A
+        // 0x10001   PSK, slot 0            B
+        // 0x10002   PSK identity, slot 0   A
+        // 0x10003   PSK identity, slot 0   B
+        // 0x10004   PSK, slot 1            A
+        // 0x10005   PSK, slot 1            B
+        // 0x10006   PSK identity, slot 1   A
+        // 0x10007   PSK identity, slot 1   B
+        // Calculate in 32 bits so the highest uint16_t slot cannot wrap on a
+        // target with 16-bit unsigned int.
+        uint32_t key_id =
+                UINT32_C(0x10000) + 4u * (uint32_t) query->args.security.slot
+                + kind_offset
+                + (query->partition == ANJAY_HSM_QUERY_PARTITION_B ? 1u : 0u);
+        static char buffer[sizeof("kid=0x00000000")];
+        snprintf(buffer, sizeof(buffer), "kid=0x%08" PRIx32, key_id);
+        *out_address = buffer;
+        return AVS_OK;
     }
+
+The mapper returns
+`ANJAY_ERR_HSM_NO_OFFLOAD
+<../api/api_generated/variable_core_8h_1a456217a66e13d509a72f0ffd9335ba0e.html>`_
+for other credential kinds, so Anjay handles those kinds in software. This
+decision must be consistent across all slots and partitions of a kind. For a
+kind with numbered slots, a different error indicates that the first
+unsupported slot has been reached; both partitions must be available for each
+supported slot.
+
+.. important::
+  Custom engine functions that generate, store, load, or append PKI objects
+  must handle communication errors with the hardware security module and
+  perform any necessary retransmissions internally. Return an error only if
+  the failure is permanent or all internal retries have been exhausted.
+
+Migration guide
+^^^^^^^^^^^^^^^
+
+If you want to upgrade from Anjay 3.x to Anjay 4.x, see the
+:doc:`../Migrating/MigratingHsmPersistence` guide.
+It explains how to restore an application's legacy persistent state while
+introducing managed HSM slots and partitions.
 
 

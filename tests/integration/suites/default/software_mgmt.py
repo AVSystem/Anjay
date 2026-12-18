@@ -18,7 +18,7 @@ from framework.lwm2m_test import *
 from framework.create_package import PackageForcedError, make_software_package
 
 from .firmware_update import FirmwareUpdate
-from .block_write import Block, equal_chunk_splitter, msg_id_generator
+from .block_write import Block, equal_chunk_splitter
 
 
 class ActivationState:
@@ -74,7 +74,7 @@ def packets_from_chunks(chunks, process_options=None,
         yield coap.Packet(type=coap.Type.CONFIRMABLE,
                           code=code,
                           token=random_stuff(size=5),
-                          msg_id=next(msg_id_generator),
+                          msg_id=coap.packet.get_next_msg_id(),
                           options=options,
                           content=chunk.content)
 

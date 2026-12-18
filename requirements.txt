@@ -6,8 +6,9 @@
 # See the attached LICENSE file for details.
 
 aiocoap>=0.4
-cbor2>=5.4.2,<6
+cbor2>=6
 cryptography>=40.0.2,<49
+filelock
 GitPython>=3.1.18
 linuxdoc==20230827
 openpyxl>=3.1.2

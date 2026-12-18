@@ -171,6 +171,7 @@ struct
 #endif // ANJAY_WITH_ATTR_STORAGE
 
     anjay_prng_ctx_t prng_ctx;
+    // defined(ANJAY_WITH_EST_ENGINE_SUPPORT)
 #if !defined(ANJAY_WITH_THREAD_SAFETY) && defined(ANJAY_ATOMIC_FIELDS_DEFINED)
     anjay_atomic_fields_t atomic_fields;
 #endif // !defined(ANJAY_WITH_THREAD_SAFETY) &&
@@ -179,6 +180,16 @@ struct
     size_t coap_downloader_retry_count;
     avs_time_duration_t coap_downloader_retry_delay;
 #endif // ANJAY_WITH_COAP_DOWNLOAD
+#ifdef AVS_COMMONS_WITH_AVS_PERSISTENCE
+    anjay_persistence_open_cb_t *persistence_open_cb;
+    anjay_persistence_close_cb_t *persistence_close_cb;
+    void *persistence_cb_arg;
+    anjay_persistence_failure_cb_t *persistence_failure_cb;
+    void *persistence_failure_cb_arg;
+    avs_sched_handle_t persistence_job_handle;
+    uint64_t persistence_generation;
+    anjay_persistence_location_t persistence_location;
+#endif // AVS_COMMONS_WITH_AVS_PERSISTENCE
 };
 
 #define ANJAY_DM_DEFAULT_PMIN_VALUE 0

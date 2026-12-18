@@ -334,7 +334,8 @@ avs_error_t _anjay_downloader_download(anjay_downloader_t *dl,
         AVS_LIST_APPEND(&dl->downloads, dl_ctx);
 
         assert(dl_ctx->common.id != INVALID_DOWNLOAD_ID);
-        dl_log(INFO, _("download scheduled: ") "%s", config->url);
+        dl_log(INFO, _("download scheduled: ") "%s" _(", id = ") "%" PRIuPTR,
+               config->url, dl_ctx->common.id);
         *out_handle = (anjay_download_handle_t) dl_ctx->common.id;
         return AVS_OK;
     } else {

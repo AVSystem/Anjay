@@ -166,11 +166,11 @@ static bool resource_attrs_empty(const void *attrs) {
 
 avs_error_t
 _anjay_attr_storage_persist_inner(anjay_attr_storage_t *attr_storage,
-                                  avs_stream_t *out);
+                                  avs_persistence_context_t *persist_ctx);
 
-avs_error_t _anjay_attr_storage_restore_inner(anjay_unlocked_t *anjay,
-                                              anjay_attr_storage_t *as,
-                                              avs_stream_t *in);
+avs_error_t
+_anjay_attr_storage_restore_inner(anjay_attr_storage_t *as,
+                                  avs_persistence_context_t *restore_ctx);
 
 VISIBILITY_PRIVATE_HEADER_END
 

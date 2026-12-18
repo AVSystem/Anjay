@@ -37,6 +37,8 @@ typedef struct access_entry {
     anjay_access_mask_t mask;
 } access_entry_t;
 
+// ANJAY_WITH_EST_ENGINE_SUPPORT
+
 typedef struct cmdline_args {
     const char *endpoint_name;
     uint16_t udp_listen_port;
@@ -119,13 +121,18 @@ typedef struct cmdline_args {
     bool sw_mgmt_auto_suspend;
 #endif // ANJAY_WITH_MODULE_SW_MGMT
 #ifdef AVS_COMMONS_STREAM_WITH_FILE
-#    ifdef ANJAY_WITH_ATTR_STORAGE
-    const char *attr_storage_file;
-#    endif // ANJAY_WITH_ATTR_STORAGE
+#    if defined(ANJAY_WITH_ATTR_STORAGE) \
+            && defined(ANJAY_WITH_RESTORE_LEGACY_STATE_API)
+    const char *legacy_attr_storage_file;
+#    endif // defined(ANJAY_WITH_ATTR_STORAGE) &&
+           // defined(ANJAY_WITH_RESTORE_LEGACY_STATE_API)
 #    ifdef AVS_COMMONS_WITH_AVS_PERSISTENCE
-    const char *dm_persistence_file;
-#    endif // AVS_COMMONS_WITH_AVS_PERSISTENCE
-#endif     // AVS_COMMONS_STREAM_WITH_FILE
+    const char *persistence_dir;
+#        ifdef ANJAY_WITH_RESTORE_LEGACY_STATE_API
+    const char *legacy_dm_persistence_file;
+#        endif // ANJAY_WITH_RESTORE_LEGACY_STATE_API
+#    endif     // AVS_COMMONS_WITH_AVS_PERSISTENCE
+#endif         // AVS_COMMONS_STREAM_WITH_FILE
 
     bool disable_legacy_server_initiated_bootstrap;
 #ifdef AVS_COMMONS_STREAM_WITH_FILE
@@ -189,6 +196,8 @@ typedef struct cmdline_args {
     bool rebuild_client_cert_chain;
 #endif // ANJAY_WITH_LWM2M11
 
+    // ANJAY_WITH_EST_ENGINE_SUPPORT
+
     bool alternative_logger;
 
 #if defined(ANJAY_WITH_LWM2M11) && defined(WITH_AVS_COAP_TCP)
@@ -202,6 +211,7 @@ typedef struct cmdline_args {
 #ifdef WITH_DEMO_TRAFFIC_INTERCEPTOR
     const char *traffic_intercept_path;
 #endif // WITH_DEMO_TRAFFIC_INTERCEPTOR
+    bool event_loop_with_error_handling;
 } cmdline_args_t;
 
 int demo_parse_argv(cmdline_args_t *parsed_args, int argc, char **argv);

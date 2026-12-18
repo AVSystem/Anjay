@@ -15,7 +15,9 @@
 #    include <string.h>
 
 #    include <anjay_modules/anjay_access_utils.h>
+#    include <anjay_modules/anjay_dm_utils.h>
 #    include <anjay_modules/anjay_notify.h>
+#    include <anjay_modules/anjay_utils_core.h>
 #    include <avsystem/commons/avs_sorted_set.h>
 
 #    include "anjay_mod_access_control.h"
@@ -510,12 +512,16 @@ static void ac_delete(void *access_control_) {
     // NOTE: access_control itself will be freed when cleaning the objects list
 }
 
-void anjay_access_control_purge(anjay_t *anjay_locked) {
+int anjay_access_control_purge(anjay_t *anjay_locked) {
     assert(anjay_locked);
+    int result = -1;
     ANJAY_MUTEX_LOCK(anjay, anjay_locked);
     access_control_t *ac = _anjay_access_control_get(anjay);
-    if (!ac) {
-        ac_log(ERROR, _("Access Control object is not registered"));
+    if (_anjay_dm_transaction_in_progress(anjay)) {
+        ac_log(ERROR, _("transaction is active"));
+    } else if (!ac || !ac->current.instances) {
+        // A missing or empty object needs no persistence job.
+        result = 0;
     } else {
         _anjay_access_control_clear_state(&ac->current);
         _anjay_access_control_mark_modified(ac);
@@ -526,23 +532,24 @@ void anjay_access_control_purge(anjay_t *anjay_locked) {
             ac_log(WARNING, _("Could not schedule access control instance "
                               "changes notifications"));
         }
+#    ifdef AVS_COMMONS_WITH_AVS_PERSISTENCE
+        result = _anjay_persistence_schedule_store_state(anjay);
+#    else
+        result = 0;
+#    endif // AVS_COMMONS_WITH_AVS_PERSISTENCE
     }
     ANJAY_MUTEX_UNLOCK(anjay_locked);
+    return result;
 }
 
-bool anjay_access_control_is_modified(anjay_t *anjay_locked) {
-    assert(anjay_locked);
+bool _anjay_access_control_is_modified(anjay_unlocked_t *anjay) {
     bool result = false;
-    ANJAY_MUTEX_LOCK(anjay, anjay_locked);
     access_control_t *ac = _anjay_access_control_get(anjay);
     if (!ac) {
         ac_log(ERROR, _("Access Control object is not registered"));
-    } else if (ac->in_transaction) {
-        result = ac->saved_state.modified_since_persist;
     } else {
         result = ac->current.modified_since_persist;
     }
-    ANJAY_MUTEX_UNLOCK(anjay_locked);
     return result;
 }
 

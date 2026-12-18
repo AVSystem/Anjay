@@ -519,56 +519,6 @@ class ClientInitiatedBootstrapFallbackOnly(BootstrapTest.Test):
         self.assertDemoRequestsBootstrap()
 
 
-# Tests below take absurd amount of time when advance_time is unavailable
-class BootstrapNoInteractionFromBootstrapServer(BootstrapTest.Test):
-    ACK_TIMEOUT = 1
-    MAX_RETRANSMIT = 1
-
-    def setUp(self):
-        # Done to have a relatively short EXCHANGE_LIFETIME
-        super().setUp(extra_cmdline_args=['--ack-random-factor', '1',
-                                          '--ack-timeout', '%s' % self.ACK_TIMEOUT,
-                                          '--max-retransmit', '%s' % self.MAX_RETRANSMIT])
-
-    def tearDown(self):
-        super().tearDown(auto_deregister=False)
-
-    def runTest(self):
-        # We should get Bootstrap Request now
-        self.assertDemoRequestsBootstrap()
-
-        self.assertEqual(1, self.get_socket_count())
-        self.advance_demo_time(TxParams(ack_timeout=self.ACK_TIMEOUT,
-                                        max_retransmit=self.MAX_RETRANSMIT).exchange_lifetime())
-        self.wait_until_socket_count(0, timeout_s=5)
-
-
-class BootstrapNoInteractionFromBootstrapServerAfterSomeExchanges(BootstrapTest.Test):
-    ACK_TIMEOUT = 1
-    MAX_RETRANSMIT = 1
-
-    def setUp(self):
-        # Done to have a relatively short EXCHANGE_LIFETIME
-        super().setUp(extra_cmdline_args=['--ack-random-factor', '1',
-                                          '--ack-timeout', '%s' % self.ACK_TIMEOUT,
-                                          '--max-retransmit', '%s' % self.MAX_RETRANSMIT])
-
-    def tearDown(self):
-        super().tearDown(auto_deregister=False)
-
-    def runTest(self):
-        # Some random bootstrap operation, the data won't be used anyway.
-        self.perform_typical_bootstrap(server_iid=1,
-                                       security_iid=2,
-                                       server_uri='coap://127.0.0.1:9123',
-                                       security_mode=SecurityMode.NoSec,
-                                       finish=False)
-
-        self.assertEqual(1, self.get_socket_count())
-        self.advance_demo_time(TxParams(ack_timeout=self.ACK_TIMEOUT,
-                                        max_retransmit=self.MAX_RETRANSMIT).exchange_lifetime())
-        self.wait_until_socket_count(0, timeout_s=5)
-
 # In LwM2M specification we can find:
 # 
 # If "Bootstrap-Request" operation is used in Step #0, the bootstrap procedure fails when the LwM2M Client does not
@@ -582,14 +532,15 @@ class BootstrapNoInteractionFromBootstrapServerAfterSomeExchanges(BootstrapTest.
 # - a "Bootstrap-Finish" operation is not received within the period defined by EXCHANGE_LIFETIME
 #   counted from the last Bootstrap-related operation (excluding Bootstrap-Pack-Request).
 # 
-# This test is for documentation purposes and shows that, in our library, we follow the second interpretation.
-class BootstrapNoInteractionFromBootstrapServerAfterSomeExchangesCheckFinishTimeout(BootstrapTest.Test):
+# This test shows that the timeout follows the last Bootstrap operation and
+# that an unfinished transaction increases the next Bootstrap holdoff.
+class BootstrapFinishTimeoutAfterSomeExchangesIncrementsHoldoff(BootstrapTest.Test):
     ACK_TIMEOUT = 1
     MAX_RETRANSMIT = 1
 
     def setUp(self):
         # Done to have a relatively short EXCHANGE_LIFETIME
-        super().setUp(extra_cmdline_args=['--ack-random-factor', '1',
+        super().setUp(holdoff_s=3, extra_cmdline_args=['--ack-random-factor', '1',
                                           '--ack-timeout', '%s' % self.ACK_TIMEOUT,
                                           '--max-retransmit', '%s' % self.MAX_RETRANSMIT])
 
@@ -621,7 +572,19 @@ class BootstrapNoInteractionFromBootstrapServerAfterSomeExchangesCheckFinishTime
         self.advance_demo_time(half_exchange_lifetime - 11)
         
         self.assertEqual(1, self.get_socket_count())
-        self.wait_until_socket_count(0, timeout_s=5)
+        self.assertIsNotNone(self.read_log_until_match(
+            b'Bootstrap Finish not received in time', timeout_s=5))
+        match = self.read_log_until_match(
+            rb'Scheduling bootstrap in (\d+\.\d+)', timeout_s=1)
+        self.assertIsNotNone(match)
+        scheduled_time = float(match.group(1))
+        self.assertGreaterEqual(scheduled_time, 6)
+        self.assertLessEqual(scheduled_time, 9)
+
+        # The next Request Bootstrap must wait for the increased holdoff.
+        with self.assertRaises(socket.timeout):
+            self.bootstrap_server.recv(timeout_s=scheduled_time - 2)
+        self.assertDemoRequestsBootstrap(timeout_s=4)
 
 
 class DtlsBootstrap:
@@ -1032,7 +995,7 @@ class BootstrapReconnectAfterCompleteFail(BootstrapTest.Test):
     def tearDown(self):
         super().tearDown(auto_deregister=False)
 
-    def runTest(self):
+    def fail_bootstrap(self):
         pkt = self.bootstrap_server.recv()
         self.assertMsgEqual(Lwm2mRequestBootstrap(endpoint_name=DEMO_ENDPOINT_NAME), pkt)
 
@@ -1040,8 +1003,24 @@ class BootstrapReconnectAfterCompleteFail(BootstrapTest.Test):
             # let everything fail
             time.sleep(10)
 
+    def runTest(self):
+        self.fail_bootstrap()
         self.communicate('reconnect')
         # client shall connect to the Bootstrap Server
+        self.assertDtlsReconnect(self.bootstrap_server, timeout_s=10)
+        self.assertDemoRequestsBootstrap()
+
+
+class BootstrapReconnectAfterCompleteFailWithErrorHandling(
+        BootstrapReconnectAfterCompleteFail):
+    def setup_demo_with_servers(self, **kwargs):
+        kwargs['extra_cmdline_args'].append('--event-loop-with-error-handling')
+        super().setup_demo_with_servers(**kwargs)
+
+    def runTest(self):
+        self.fail_bootstrap()
+        # The Bootstrap Server is the only configured server, so automatic
+        # recovery must reconnect it to retry Client-Initiated Bootstrap.
         self.assertDtlsReconnect(self.bootstrap_server, timeout_s=10)
         self.assertDemoRequestsBootstrap()
 

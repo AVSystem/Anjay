@@ -310,10 +310,8 @@
  * @ref AVS_COMMONS_WITH_OPENSSL_PKCS11_ENGINE).
  *
  * The functions that need to be provided in case of a custom implementation:
- * - <c>avs_crypto_pki_engine_certificate_rm()</c>
  * - <c>avs_crypto_pki_engine_certificate_store()</c>
  * - <c>avs_crypto_pki_engine_key_gen()</c>
- * - <c>avs_crypto_pki_engine_key_rm()</c>
  * - <c>avs_crypto_pki_engine_key_store()</c>
  * - When targeting the Mbed TLS backend:
  *   - <c>_avs_crypto_mbedtls_engine_initialize_global_state()</c>
@@ -327,6 +325,11 @@
  *   - <c>_avs_crypto_openssl_engine_load_certs()</c>
  *   - <c>_avs_crypto_openssl_engine_load_crls()</c>
  *   - <c>_avs_crypto_openssl_engine_load_private_key()</c>
+ *
+ * Custom engine functions that generate, store, load, or append PKI objects
+ * must handle communication errors with the hardware security module and
+ * perform any necessary retransmissions internally. Return an error only if
+ * the failure is permanent or all internal retries have been exhausted.
  */
 /* #undef AVS_COMMONS_WITH_AVS_CRYPTO_PKI_ENGINE */
 
@@ -342,13 +345,16 @@
  *
  * The functions that need to be provided in case of a custom implementation:
  * - <c>avs_crypto_psk_engine_identity_store()</c>
- * - <c>avs_crypto_psk_engine_identity_rm()</c>
  * - <c>avs_crypto_psk_engine_key_store()</c>
- * - <c>avs_crypto_psk_engine_key_rm()</c>
  * - When targeting the Mbed TLS backend:
  *   - <c>_avs_crypto_mbedtls_engine_initialize_global_state()</c>
  *   - <c>_avs_crypto_mbedtls_engine_cleanup_global_state()</c>
  *   - <c>_avs_crypto_mbedtls_engine_load_psk_key()</c>
+ *
+ * Custom engine functions that store or load PSK keys or identities must
+ * handle communication errors with the hardware security module and perform
+ * any necessary retransmissions internally. Return an error only if the
+ * failure is permanent or all internal retries have been exhausted.
  */
 /* #undef AVS_COMMONS_WITH_AVS_CRYPTO_PSK_ENGINE */
 

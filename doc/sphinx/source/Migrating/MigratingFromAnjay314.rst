@@ -14,3 +14,4 @@ Migrating from Anjay 3.14
 .. highlight:: c
 
 .. include:: _includes/IncludeFrom314.rst
+.. include:: _includes/IncludeFrom315.rst

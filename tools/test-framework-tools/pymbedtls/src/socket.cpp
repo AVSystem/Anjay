@@ -283,7 +283,12 @@ Socket::Socket(shared_ptr<Context> context,
     mbedtls_ssl_conf_rng(&config_, mbedtls_ctr_drbg_random, &rng_);
 
 #if defined(MBEDTLS_SSL_DTLS_CONNECTION_ID)
-    if (context->connection_id().size() > 0
+    if (!context_->server_support_cid()) {
+        if (result = mbedtls_ssl_conf_cid(&config_, 0,
+                                          MBEDTLS_SSL_UNEXPECTED_CID_IGNORE)) {
+            throw mbedtls_error("mbedtls_ssl_conf_cid failed", result);
+        }
+    } else if (context->connection_id().size() > 0
             && (result = mbedtls_ssl_conf_cid(
                         &config_, context->connection_id().size(),
                         MBEDTLS_SSL_UNEXPECTED_CID_IGNORE))) {
@@ -316,7 +321,14 @@ Socket::Socket(shared_ptr<Context> context,
         throw mbedtls_error("mbedtls_ssl_setup failed", result);
     }
 #if defined(MBEDTLS_SSL_DTLS_CONNECTION_ID)
-    if (context->connection_id().size() > 0
+    if (!context_->server_support_cid()) {
+        if (result = mbedtls_ssl_set_cid(&mbedtls_context_,
+                                         MBEDTLS_SSL_CID_DISABLED,
+                                         NULL,
+                                         0)) {
+            throw mbedtls_error("mbedtls_ssl_set_cid failed", result);
+        }
+    } else if (context->connection_id().size() > 0
             && (result = mbedtls_ssl_set_cid(
                         &mbedtls_context_,
                         MBEDTLS_SSL_CID_ENABLED,
@@ -399,6 +411,17 @@ void Socket::send(const string &data) {
         }
 
         total_sent += (size_t) sent;
+    }
+}
+
+void Socket::send_alert(unsigned char level, unsigned char description) {
+    int result;
+    do {
+        result = mbedtls_ssl_send_alert_message(&mbedtls_context_, level,
+                                                description);
+    } while (result == MBEDTLS_ERR_SSL_WANT_WRITE);
+    if (result) {
+        throw mbedtls_error("mbedtls_ssl_send_alert_message failed", result);
     }
 }
 

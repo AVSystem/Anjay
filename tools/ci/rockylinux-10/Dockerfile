@@ -10,6 +10,10 @@
 # tools/ci/build-docker-images.sh script).
 
 FROM rockylinux/rockylinux:10
+
+ENV CI_WORKDIR=/workdir
+WORKDIR ${CI_WORKDIR}
+
 RUN dnf update -y && \
     dnf install -y --allowerasing python3-pip git openssl-devel zlib-devel \
                    python3 python3-devel wget openssl valgrind curl cmake \
@@ -18,12 +22,26 @@ RUN dnf config-manager --set-enabled crb && \
     dnf install -y epel-release && \
     dnf install -y mbedtls-devel
 
+RUN dnf install -y gcc clang
+
 # set up Python3 venv
 COPY requirements.txt requirements.txt
 COPY tools/test-framework-tools/tools tools/test-framework-tools/tools
 COPY tests/integration/framework tests/integration/framework
-RUN python3 -m venv /venv
-RUN . /venv/bin/activate && \
+RUN python3 -m venv "${CI_WORKDIR}/venv"
+RUN . "${CI_WORKDIR}/venv/bin/activate" && \
     pip install --upgrade pip && \
     pip install -r requirements.txt
-ENTRYPOINT ["/bin/bash", "-c", ". /venv/bin/activate && exec \"$@\"", "--"]
+
+# Allow dumpcap execution even when the runtime omits supplementary groups.
+RUN chmod o+x "$(command -v dumpcap)" && \
+    setcap cap_net_raw=ep "$(command -v dumpcap)"
+
+# Match the Kubernetes runner helper's UID/GID for shared checkout ownership.
+RUN usermod -aG wireshark nobody && \
+    chown -R 65534:65534 "${CI_WORKDIR}"
+ENV HOME=${CI_WORKDIR}
+# Keep the supplementary wireshark group.
+USER 65534
+
+ENTRYPOINT ["/bin/bash", "-c", ". \"${CI_WORKDIR}/venv/bin/activate\" && exec \"$@\"", "--"]

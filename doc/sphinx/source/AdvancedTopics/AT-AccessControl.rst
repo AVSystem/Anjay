@@ -82,6 +82,25 @@ does this automatically.
     Object and use it instead. Nonetheless it is worth noting that it
     is an extremely complex Object to implement in a correct way.
 
+Configuration
+-------------
+
+To use Access Control in your application, enable it first by either defining
+``ANJAY_WITH_ACCESS_CONTROL`` or, if using CMake, enabling
+``WITH_ACCESS_CONTROL``.
+
+Anjay provides built-in implementation of this Object. You can enable it
+by either defining ``ANJAY_WITH_MODULE_ACCESS_CONTROL`` or, if using CMake,
+enabling ``WITH_MODULE_ACCESS_CONTROL``.
+
+.. important::
+    If you have Access Control enabled, but you don't use Anjay's internal
+    object in favor of your own implementation, it's state **will not be
+    persisted as a part of Anjay's state**.
+
+For details on saving and restoring the built-in Access Control object, see
+:doc:`/AdvancedTopics/AT-Persistence`.
+
 Example usage
 -------------
 

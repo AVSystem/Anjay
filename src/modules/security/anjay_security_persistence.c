@@ -30,12 +30,15 @@ VISIBILITY_SOURCE_BEGIN
 
 #    ifdef AVS_COMMONS_WITH_AVS_PERSISTENCE
 
+#        ifdef ANJAY_WITH_RESTORE_LEGACY_STATE_API
 static const char MAGIC_V0[] = { 'S', 'E', 'C', '\0' };
 static const char MAGIC_V1[] = { 'S', 'E', 'C', '\1' };
 static const char MAGIC_V2[] = { 'S', 'E', 'C', '\2' };
 static const char MAGIC_V3[] = { 'S', 'E', 'C', '\3' };
 static const char MAGIC_V4[] = { 'S', 'E', 'C', '\4' };
 static const char MAGIC_V5[] = { 'S', 'E', 'C', '\5' };
+#        endif // ANJAY_WITH_RESTORE_LEGACY_STATE_API
+static const char MAGIC_V6[] = { 'S', 'E', 'C', '\6' };
 
 static avs_error_t handle_sized_v0_fields(avs_persistence_context_t *ctx,
                                           sec_instance_t *element) {
@@ -86,6 +89,11 @@ static avs_error_t handle_ciphersuite_entry(avs_persistence_context_t *ctx,
     return err;
 }
 
+static void ciphersuite_entry_cleanup(void *element) {
+    // Elements own no additional resources; the list itself frees them
+    (void) element;
+}
+
 static avs_error_t handle_sized_v2_fields(avs_persistence_context_t *ctx,
                                           sec_instance_t *element) {
     AVS_LIST(sec_cipher_instance_t) enabled_ciphersuites = NULL;
@@ -98,7 +106,8 @@ static avs_error_t handle_sized_v2_fields(avs_persistence_context_t *ctx,
     (void) (avs_is_err((err = avs_persistence_list(
                                 ctx, (void **) &enabled_ciphersuites,
                                 sizeof(*enabled_ciphersuites),
-                                handle_ciphersuite_entry, NULL, avs_free)))
+                                handle_ciphersuite_entry, NULL,
+                                ciphersuite_entry_cleanup)))
             || avs_is_err((err = avs_persistence_string(
                                    ctx, &server_name_indication)))
             || avs_is_err((err = avs_persistence_bool(
@@ -146,9 +155,9 @@ static void reset_v3_fields(sec_instance_t *element) {
 }
 #        endif // ANJAY_WITH_LWM2M11
 
-#        if defined(ANJAY_WITH_SECURITY_STRUCTURED)
 static avs_error_t handle_sec_key_or_data_type(avs_persistence_context_t *ctx,
-                                               sec_key_or_data_type_t *type) {
+                                               sec_key_or_data_type_t *type,
+                                               intptr_t stream_version) {
     avs_persistence_direction_t direction = avs_persistence_direction(ctx);
     int8_t type_ch;
     if (direction == AVS_PERSISTENCE_STORE) {
@@ -157,11 +166,12 @@ static avs_error_t handle_sec_key_or_data_type(avs_persistence_context_t *ctx,
             type_ch = 'D';
             break;
         case SEC_KEY_AS_KEY_EXTERNAL:
+#        ifdef ANJAY_WITH_SECURITY_STRUCTURED
             type_ch = 'K';
             break;
-        case SEC_KEY_AS_KEY_OWNED:
-            type_ch = 'O';
-            break;
+#        else
+            return avs_errno(AVS_ENOTSUP);
+#        endif
         default:
             AVS_UNREACHABLE("invalid value of sec_key_or_data_type_t");
             return avs_errno(AVS_EINVAL);
@@ -179,11 +189,28 @@ static avs_error_t handle_sec_key_or_data_type(avs_persistence_context_t *ctx,
             *type = SEC_KEY_AS_DATA;
             break;
         case 'K':
+#        ifdef ANJAY_WITH_SECURITY_STRUCTURED
             *type = SEC_KEY_AS_KEY_EXTERNAL;
             break;
+#        else
+            return avs_errno(AVS_ENOTSUP);
+#        endif
         case 'O':
-            *type = SEC_KEY_AS_KEY_OWNED;
+            if (stream_version >= 6) {
+                return avs_errno(AVS_EBADMSG);
+            }
+#        ifdef ANJAY_WITH_SECURITY_STRUCTURED
+            // Restore old owned descriptors as external references.
+            *type = SEC_KEY_AS_KEY_EXTERNAL;
             break;
+#        else
+            return avs_errno(AVS_ENOTSUP);
+#        endif
+        case 'H':
+            if (stream_version < 6) {
+                return avs_errno(AVS_EBADMSG);
+            }
+            return avs_errno(AVS_ENOTSUP);
         default:
             return avs_errno(AVS_EIO);
         }
@@ -191,8 +218,9 @@ static avs_error_t handle_sec_key_or_data_type(avs_persistence_context_t *ctx,
     return AVS_OK;
 }
 
-static avs_error_t handle_sec_key_tag(avs_persistence_context_t *ctx,
-                                      avs_crypto_security_info_tag_t *tag) {
+#        ifdef ANJAY_WITH_SECURITY_STRUCTURED
+static avs_error_t handle_descriptor_tag(avs_persistence_context_t *ctx,
+                                         avs_crypto_security_info_tag_t *tag) {
     avs_persistence_direction_t direction = avs_persistence_direction(ctx);
     int8_t tag_ch;
     if (direction == AVS_PERSISTENCE_STORE) {
@@ -242,10 +270,9 @@ static avs_error_t handle_sec_key_tag(avs_persistence_context_t *ctx,
 }
 
 static avs_error_t
-handle_sec_key_certificate_chain(avs_persistence_context_t *ctx,
-                                 sec_key_or_data_t *value) {
-    assert(value->type == SEC_KEY_AS_KEY_EXTERNAL
-           || value->type == SEC_KEY_AS_KEY_OWNED);
+handle_descriptor_certificate_chain(avs_persistence_context_t *ctx,
+                                    sec_key_or_data_t *value) {
+    assert(value->type == SEC_KEY_AS_KEY_EXTERNAL);
     if (avs_persistence_direction(ctx) == AVS_PERSISTENCE_STORE) {
         return avs_crypto_certificate_chain_info_persist(
                 ctx, (avs_crypto_certificate_chain_info_t) {
@@ -270,10 +297,9 @@ handle_sec_key_certificate_chain(avs_persistence_context_t *ctx,
     }
 }
 
-static avs_error_t handle_sec_key_private_key(avs_persistence_context_t *ctx,
-                                              sec_key_or_data_t *value) {
-    assert(value->type == SEC_KEY_AS_KEY_EXTERNAL
-           || value->type == SEC_KEY_AS_KEY_OWNED);
+static avs_error_t handle_descriptor_private_key(avs_persistence_context_t *ctx,
+                                                 sec_key_or_data_t *value) {
+    assert(value->type == SEC_KEY_AS_KEY_EXTERNAL);
     avs_crypto_private_key_info_t *key_info = NULL;
     if (avs_persistence_direction(ctx) == AVS_PERSISTENCE_STORE) {
         key_info = AVS_CONTAINER_OF(&value->value.key.info,
@@ -291,10 +317,10 @@ static avs_error_t handle_sec_key_private_key(avs_persistence_context_t *ctx,
     return err;
 }
 
-static avs_error_t handle_sec_key_psk_identity(avs_persistence_context_t *ctx,
-                                               sec_key_or_data_t *value) {
-    assert(value->type == SEC_KEY_AS_KEY_EXTERNAL
-           || value->type == SEC_KEY_AS_KEY_OWNED);
+static avs_error_t
+handle_descriptor_psk_identity(avs_persistence_context_t *ctx,
+                               sec_key_or_data_t *value) {
+    assert(value->type == SEC_KEY_AS_KEY_EXTERNAL);
     avs_crypto_psk_identity_info_t *key_info = NULL;
     if (avs_persistence_direction(ctx) == AVS_PERSISTENCE_STORE) {
         key_info = AVS_CONTAINER_OF(&value->value.key.info,
@@ -312,10 +338,9 @@ static avs_error_t handle_sec_key_psk_identity(avs_persistence_context_t *ctx,
     return err;
 }
 
-static avs_error_t handle_sec_key_psk_key(avs_persistence_context_t *ctx,
-                                          sec_key_or_data_t *value) {
-    assert(value->type == SEC_KEY_AS_KEY_EXTERNAL
-           || value->type == SEC_KEY_AS_KEY_OWNED);
+static avs_error_t handle_descriptor_psk_key(avs_persistence_context_t *ctx,
+                                             sec_key_or_data_t *value) {
+    assert(value->type == SEC_KEY_AS_KEY_EXTERNAL);
     avs_crypto_psk_key_info_t *key_info = NULL;
     if (avs_persistence_direction(ctx) == AVS_PERSISTENCE_STORE) {
         key_info = AVS_CONTAINER_OF(&value->value.key.info,
@@ -332,8 +357,7 @@ static avs_error_t handle_sec_key_psk_key(avs_persistence_context_t *ctx,
     }
     return err;
 }
-#        endif /* defined(ANJAY_WITH_SECURITY_STRUCTURED) || \
-                  defined(ANJAY_WITH_MODULE_SECURITY_ENGINE_SUPPORT) */
+#        endif // ANJAY_WITH_SECURITY_STRUCTURED
 
 static avs_error_t handle_raw_buffer(avs_persistence_context_t *ctx,
                                      anjay_raw_buffer_t *buffer) {
@@ -345,52 +369,64 @@ static avs_error_t handle_raw_buffer(avs_persistence_context_t *ctx,
     return err;
 }
 
-static avs_error_t
-handle_sec_key_or_data(avs_persistence_context_t *ctx,
-                       sec_key_or_data_t *value,
-                       intptr_t stream_version,
-                       intptr_t min_version_for_key,
-                       avs_crypto_security_info_tag_t default_tag) {
-#        if defined(ANJAY_WITH_SECURITY_STRUCTURED)
-    if (stream_version >= min_version_for_key) {
-        avs_error_t err = handle_sec_key_or_data_type(ctx, &value->type);
+static avs_error_t handle_sec_key_or_data(avs_persistence_context_t *ctx,
+                                          sec_key_or_data_t *value,
+                                          intptr_t stream_version,
+                                          intptr_t min_version_for_key,
+                                          security_rid_t rid,
+                                          anjay_security_mode_t security_mode) {
+    // Version 6 always includes a type marker, even without descriptor support.
+    bool has_type = stream_version >= 6;
+#        ifdef ANJAY_WITH_SECURITY_STRUCTURED
+    has_type = has_type || stream_version >= min_version_for_key;
+#        endif // ANJAY_WITH_SECURITY_STRUCTURED
+    if (has_type) {
+        avs_error_t err =
+                handle_sec_key_or_data_type(ctx, &value->type, stream_version);
         if (avs_is_err(err)) {
             return err;
         }
 
-        if (value->type == SEC_KEY_AS_KEY_EXTERNAL
-                || value->type == SEC_KEY_AS_KEY_OWNED) {
-            avs_crypto_security_info_tag_t tag = default_tag;
+#        ifdef ANJAY_WITH_SECURITY_STRUCTURED
+        if (value->type == SEC_KEY_AS_KEY_EXTERNAL) {
+            avs_crypto_security_info_tag_t tag = 0;
             if (stream_version >= 5) {
                 if (avs_persistence_direction(ctx) == AVS_PERSISTENCE_STORE) {
                     tag = value->value.key.info.type;
                 }
-                if (avs_is_err((err = handle_sec_key_tag(ctx, &tag)))) {
+                if (avs_is_err((err = handle_descriptor_tag(ctx, &tag)))) {
                     return err;
                 }
+            } else {
+                // Version 4 does not store the descriptor's crypto type.
+                // Read a descriptor in resource 3 as a certificate,
+                // and a descriptor in resource 5 as a private key.
+                assert(rid == SEC_RES_PK_OR_IDENTITY
+                       || rid == SEC_RES_SECRET_KEY);
+                tag = rid == SEC_RES_PK_OR_IDENTITY
+                              ? AVS_CRYPTO_SECURITY_INFO_CERTIFICATE_CHAIN
+                              : AVS_CRYPTO_SECURITY_INFO_PRIVATE_KEY;
             }
 
             switch (tag) {
             case AVS_CRYPTO_SECURITY_INFO_CERTIFICATE_CHAIN:
-                return handle_sec_key_certificate_chain(ctx, value);
+                return handle_descriptor_certificate_chain(ctx, value);
             case AVS_CRYPTO_SECURITY_INFO_PRIVATE_KEY:
-                return handle_sec_key_private_key(ctx, value);
+                return handle_descriptor_private_key(ctx, value);
             case AVS_CRYPTO_SECURITY_INFO_PSK_IDENTITY:
-                return handle_sec_key_psk_identity(ctx, value);
+                return handle_descriptor_psk_identity(ctx, value);
             case AVS_CRYPTO_SECURITY_INFO_PSK_KEY:
-                return handle_sec_key_psk_key(ctx, value);
+                return handle_descriptor_psk_key(ctx, value);
             default:
                 AVS_UNREACHABLE(
                         "invalid value of avs_crypto_security_info_tag_t");
                 return avs_errno(AVS_EINVAL);
             }
         }
+#        endif // ANJAY_WITH_SECURITY_STRUCTURED
     }
-#        endif /* defined(ANJAY_WITH_SECURITY_STRUCTURED) || \
-                  defined(ANJAY_WITH_MODULE_SECURITY_ENGINE_SUPPORT) */
     (void) stream_version;
     (void) min_version_for_key;
-    (void) default_tag;
     assert(value->type == SEC_KEY_AS_DATA);
     avs_error_t err = handle_raw_buffer(ctx, &value->value.data);
     assert(avs_is_err(err)
@@ -415,12 +451,14 @@ static avs_error_t handle_instance(avs_persistence_context_t *ctx,
                                    ctx, &element->public_cert_or_psk_identity,
                                    stream_version,
                                    /* min_version_for_key = */ 4,
-                                   AVS_CRYPTO_SECURITY_INFO_CERTIFICATE_CHAIN)))
+                                   SEC_RES_PK_OR_IDENTITY,
+                                   (anjay_security_mode_t) security_mode)))
             || avs_is_err((err = handle_sec_key_or_data(
                                    ctx, &element->private_cert_or_psk_key,
                                    stream_version,
                                    /* min_version_for_key = */ 4,
-                                   AVS_CRYPTO_SECURITY_INFO_PRIVATE_KEY)))
+                                   SEC_RES_SECRET_KEY,
+                                   (anjay_security_mode_t) security_mode)))
             || avs_is_err((err = handle_raw_buffer(
                                    ctx, &element->server_public_key)))) {
         return err;
@@ -439,17 +477,19 @@ static avs_error_t handle_instance(avs_persistence_context_t *ctx,
                 || avs_is_err((err = handle_sec_key_or_data(
                                        ctx, sms_key_params_ptr, stream_version,
                                        /* min_version_for_key = */ 5,
-                                       AVS_CRYPTO_SECURITY_INFO_PSK_IDENTITY)))
+                                       SEC_RES_SMS_BINDING_KEY_PARAMS,
+                                       (anjay_security_mode_t) security_mode)))
                 || avs_is_err((err = handle_sec_key_or_data(
                                        ctx, sms_secret_key_ptr, stream_version,
                                        /* min_version_for_key = */ 5,
-                                       AVS_CRYPTO_SECURITY_INFO_PSK_KEY)))
+                                       SEC_RES_SMS_BINDING_SECRET_KEYS,
+                                       (anjay_security_mode_t) security_mode)))
                 || avs_is_err(
                            (err = avs_persistence_string(ctx, &sms_number)))) {
             return err;
         }
-        _anjay_sec_key_or_data_cleanup(sms_key_params_ptr, false);
-        _anjay_sec_key_or_data_cleanup(sms_secret_key_ptr, false);
+        _anjay_sec_key_or_data_cleanup(sms_key_params_ptr);
+        _anjay_sec_key_or_data_cleanup(sms_secret_key_ptr);
         avs_free(sms_number);
     }
     if (stream_version >= 2) {
@@ -473,51 +513,55 @@ static avs_error_t handle_instance(avs_persistence_context_t *ctx,
     return err;
 }
 
-avs_error_t anjay_security_object_persist(anjay_t *anjay_locked,
-                                          avs_stream_t *out_stream) {
-    assert(anjay_locked);
-    avs_error_t err = avs_errno(AVS_EINVAL);
-    ANJAY_MUTEX_LOCK(anjay, anjay_locked);
+avs_error_t
+_anjay_security_object_persist(anjay_unlocked_t *anjay,
+                               avs_persistence_context_t *persist_ctx) {
+    assert(anjay);
+    assert(persist_ctx);
+    avs_error_t err;
     const anjay_dm_installed_object_t *sec_obj =
             _anjay_dm_find_object_by_oid(_anjay_get_dm(anjay),
                                          ANJAY_DM_OID_SECURITY);
     sec_repr_t *repr = sec_obj ? _anjay_sec_get(*sec_obj) : NULL;
     if (!repr) {
         err = avs_errno(AVS_EBADF);
-    } else if (avs_is_ok((err = avs_stream_write(out_stream, MAGIC_V5,
-                                                 sizeof(MAGIC_V5))))) {
-        avs_persistence_context_t ctx =
-                avs_persistence_store_context_create(out_stream);
-        err = avs_persistence_list(
-                &ctx,
-                (AVS_LIST(void) *) (repr->in_transaction
-                                            ? &repr->saved_instances
-                                            : &repr->instances),
-                sizeof(sec_instance_t), handle_instance, (void *) (intptr_t) 5,
-                NULL);
-        if (avs_is_ok(err)) {
-            _anjay_sec_clear_modified(repr);
-            persistence_log(INFO, _("Security Object state persisted"));
-        }
+    } else if (avs_is_ok((err = avs_persistence_bytes(
+                                  persist_ctx, (void *) (intptr_t) MAGIC_V6,
+                                  sizeof(MAGIC_V6))))) {
+        err = avs_persistence_list(persist_ctx,
+                                   (AVS_LIST(void) *) &repr->instances,
+                                   sizeof(sec_instance_t), handle_instance,
+                                   (void *) (intptr_t) 6, NULL);
     }
-    ANJAY_MUTEX_UNLOCK(anjay_locked);
     return err;
 }
 
-avs_error_t anjay_security_object_restore(anjay_t *anjay_locked,
-                                          avs_stream_t *in_stream) {
-    assert(anjay_locked);
-    avs_error_t err = avs_errno(AVS_EINVAL);
-    ANJAY_MUTEX_LOCK(anjay, anjay_locked);
+void _anjay_security_object_mark_persisted(anjay_unlocked_t *anjay) {
     const anjay_dm_installed_object_t *sec_obj =
             _anjay_dm_find_object_by_oid(_anjay_get_dm(anjay),
                                          ANJAY_DM_OID_SECURITY);
     sec_repr_t *repr = sec_obj ? _anjay_sec_get(*sec_obj) : NULL;
-    if (!repr || repr->in_transaction) {
+    if (repr) {
+        _anjay_sec_clear_modified(repr);
+        persistence_log(TRACE, _("Security Object state persisted"));
+    }
+}
+
+static avs_error_t
+security_object_restore(anjay_unlocked_t *anjay,
+                        avs_persistence_context_t *restore_ctx,
+                        bool legacy) {
+    assert(anjay);
+    assert(restore_ctx);
+    avs_error_t err;
+    const anjay_dm_installed_object_t *sec_obj =
+            _anjay_dm_find_object_by_oid(_anjay_get_dm(anjay),
+                                         ANJAY_DM_OID_SECURITY);
+    sec_repr_t *repr = sec_obj ? _anjay_sec_get(*sec_obj) : NULL;
+    if (!repr) {
         err = avs_errno(AVS_EBADF);
     } else {
-        sec_repr_t backup = *repr;
-
+#        ifdef ANJAY_WITH_RESTORE_LEGACY_STATE_API
         AVS_STATIC_ASSERT(sizeof(MAGIC_V0) == sizeof(MAGIC_V1),
                           magic_size_v0_v1);
         AVS_STATIC_ASSERT(sizeof(MAGIC_V1) == sizeof(MAGIC_V2),
@@ -528,78 +572,123 @@ avs_error_t anjay_security_object_restore(anjay_t *anjay_locked,
                           magic_size_v3_v4);
         AVS_STATIC_ASSERT(sizeof(MAGIC_V4) == sizeof(MAGIC_V5),
                           magic_size_v4_v5);
-        char magic_header[sizeof(MAGIC_V0)];
+        AVS_STATIC_ASSERT(sizeof(MAGIC_V5) == sizeof(MAGIC_V6),
+                          magic_size_v5_v6);
+#        endif // ANJAY_WITH_RESTORE_LEGACY_STATE_API
+        char magic_header[sizeof(MAGIC_V6)];
         int version = -1;
-        if (avs_is_err(
-                    (err = avs_stream_read_reliably(in_stream, magic_header,
+        if (avs_is_err((err = avs_persistence_bytes(restore_ctx, magic_header,
                                                     sizeof(magic_header))))) {
             persistence_log(WARNING,
                             _("Could not read Security Object header"));
-        } else if (!memcmp(magic_header, MAGIC_V0, sizeof(MAGIC_V0))) {
+        } else if (!legacy
+                   && !memcmp(magic_header, MAGIC_V6, sizeof(MAGIC_V6))) {
+            version = 6;
+#        ifdef ANJAY_WITH_RESTORE_LEGACY_STATE_API
+        } else if (legacy
+                   && !memcmp(magic_header, MAGIC_V0, sizeof(MAGIC_V0))) {
             version = 0;
-        } else if (!memcmp(magic_header, MAGIC_V1, sizeof(MAGIC_V1))) {
+        } else if (legacy
+                   && !memcmp(magic_header, MAGIC_V1, sizeof(MAGIC_V1))) {
             version = 1;
-        } else if (!memcmp(magic_header, MAGIC_V2, sizeof(MAGIC_V2))) {
+        } else if (legacy
+                   && !memcmp(magic_header, MAGIC_V2, sizeof(MAGIC_V2))) {
             version = 2;
-        } else if (!memcmp(magic_header, MAGIC_V3, sizeof(MAGIC_V3))) {
+        } else if (legacy
+                   && !memcmp(magic_header, MAGIC_V3, sizeof(MAGIC_V3))) {
             version = 3;
-        } else if (!memcmp(magic_header, MAGIC_V4, sizeof(MAGIC_V4))) {
+        } else if (legacy
+                   && !memcmp(magic_header, MAGIC_V4, sizeof(MAGIC_V4))) {
             version = 4;
-        } else if (!memcmp(magic_header, MAGIC_V5, sizeof(MAGIC_V5))) {
+        } else if (legacy
+                   && !memcmp(magic_header, MAGIC_V5, sizeof(MAGIC_V5))) {
             version = 5;
+#        endif // ANJAY_WITH_RESTORE_LEGACY_STATE_API
         } else {
-            persistence_log(WARNING, _("Header magic constant mismatch"));
+            persistence_log(WARNING, _("Invalid or unsupported Security Object "
+                                       "persistence header"));
             err = avs_errno(AVS_EBADMSG);
         }
         if (avs_is_ok(err)) {
-            avs_persistence_context_t restore_ctx =
-                    avs_persistence_restore_context_create(in_stream);
-            repr->instances = NULL;
-            err = avs_persistence_list(&restore_ctx,
+            _anjay_sec_destroy_instances(&repr->instances);
+            err = avs_persistence_list(restore_ctx,
                                        (AVS_LIST(void) *) &repr->instances,
                                        sizeof(sec_instance_t), handle_instance,
                                        (void *) (intptr_t) version, NULL);
-            if (avs_is_ok(err)
-                    && _anjay_sec_object_validate_and_process_keys(anjay,
-                                                                   repr)) {
-                err = avs_errno(AVS_EPROTO);
-            }
             if (avs_is_err(err)) {
-                _anjay_sec_destroy_instances(&repr->instances, true);
-                repr->instances = backup.instances;
+                _anjay_sec_destroy_instances(&repr->instances);
             } else {
-                _anjay_sec_destroy_instances(&backup.instances, true);
                 _anjay_sec_clear_modified(repr);
                 persistence_log(INFO, _("Security Object state restored"));
             }
         }
     }
+    return err;
+}
+
+avs_error_t
+_anjay_security_object_restore(anjay_unlocked_t *anjay,
+                               avs_persistence_context_t *restore_ctx) {
+    return security_object_restore(anjay, restore_ctx, false);
+}
+
+#        ifdef ANJAY_WITH_RESTORE_LEGACY_STATE_API
+avs_error_t anjay_security_object_restore_legacy(anjay_t *anjay_locked,
+                                                 avs_stream_t *in_stream) {
+    assert(anjay_locked);
+    assert(in_stream);
+    avs_persistence_context_t ctx =
+            avs_persistence_restore_context_create(in_stream);
+    avs_error_t err = avs_errno(AVS_EINVAL);
+    ANJAY_MUTEX_LOCK(anjay, anjay_locked);
+    const anjay_dm_installed_object_t *obj =
+            _anjay_dm_find_object_by_oid(_anjay_get_dm(anjay),
+                                         ANJAY_DM_OID_SECURITY);
+    sec_repr_t *repr = obj ? _anjay_sec_get(*obj) : NULL;
+    if (!repr || repr->in_transaction) {
+        err = avs_errno(AVS_EBADF);
+    } else if (_anjay_sec_transaction_begin_impl(repr)) {
+        err = avs_errno(AVS_ENOMEM);
+    } else {
+        err = security_object_restore(anjay, &ctx, true);
+        if (avs_is_ok(err)
+                && _anjay_sec_transaction_validate_impl(anjay, repr)) {
+            err = avs_errno(AVS_EPROTO);
+        }
+        if (avs_is_err(err)) {
+            (void) _anjay_sec_transaction_rollback_impl(repr);
+        } else {
+            (void) _anjay_sec_transaction_commit_impl(repr);
+        }
+    }
     ANJAY_MUTEX_UNLOCK(anjay_locked);
     return err;
 }
+#        endif // ANJAY_WITH_RESTORE_LEGACY_STATE_API
 
 #        ifdef ANJAY_TEST
 #            include "tests/modules/security/persistence.c"
 #        endif
-
 #    else // AVS_COMMONS_WITH_AVS_PERSISTENCE
 
-avs_error_t anjay_security_object_persist(anjay_t *anjay,
-                                          avs_stream_t *out_stream) {
+avs_error_t
+_anjay_security_object_restore(anjay_unlocked_t *anjay,
+                               avs_persistence_context_t *restore_ctx) {
     (void) anjay;
-    (void) out_stream;
+    (void) restore_ctx;
     persistence_log(ERROR, _("Persistence not compiled in"));
     return avs_errno(AVS_ENOTSUP);
 }
 
-avs_error_t anjay_security_object_restore(anjay_t *anjay,
-                                          avs_stream_t *in_stream) {
+#        ifdef ANJAY_WITH_RESTORE_LEGACY_STATE_API
+avs_error_t anjay_security_object_restore_legacy(anjay_t *anjay,
+                                                 avs_stream_t *in_stream) {
     (void) anjay;
     (void) in_stream;
     persistence_log(ERROR, _("Persistence not compiled in"));
     return avs_errno(AVS_ENOTSUP);
 }
-
-#    endif // AVS_COMMONS_WITH_AVS_PERSISTENCE
+#        endif // ANJAY_WITH_RESTORE_LEGACY_STATE_API
+#    endif     // AVS_COMMONS_WITH_AVS_PERSISTENCE
 
 #endif // ANJAY_WITH_MODULE_SECURITY

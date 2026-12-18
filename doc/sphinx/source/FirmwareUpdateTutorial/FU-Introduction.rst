@@ -35,7 +35,7 @@ Firmware update state machine and a general overview
 Let's have a quick glance at the Firmware Update State Machine as defined
 by the LwM2M Specification:
 
-.. image:: https://www.openmobilealliance.org/release/LightweightM2M/V1_1-20180710-A/HTML-Version/OMA-TS-LightweightM2M_Core-V1_1-20180710-A_files/firmware_update_mechanisms.svg
+.. image:: https://www.openmobilealliance.org/release/LightweightM2M/V1_2_2-20240613-A/HTML-Version/OMA-TS-LightweightM2M_Core-V1_2_2-20240613-A_files/firmware_update_mechanisms.svg
     :alt: LwM2M Firmware Update state machine
 
 The texts over the transition edges are showing different events that may

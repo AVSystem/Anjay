@@ -102,10 +102,8 @@ file or, if using CMake, enabling the corresponding ``WITH_EST`` CMake option.
 When enabled at compile time, EST support will be automatically available.
 However, for the EST requests to be made, the following conditions must be met:
 
-* LwM2M Bootstrap Server Account must exist; EST requests (other than
-  ``/est/sren``) are only performed after receiving the Bootstrap Finish
-  request over the Bootstrap interface (see also:
-  :doc:`../AdvancedTopics/AT-CustomObjects/AT_CO_BootstrapAwareness`)
+* LwM2M Bootstrap Server Account must exist; EST requests are only performed
+  over the Bootstrap interface.
 * At least one LwM2M Server Account (provisioned by the Bootstrap Server) must
   be configured with the Security Mode resource (``/0/*/2``) set to 4
   (Certificate mode with EST).
@@ -146,114 +144,6 @@ These settings can be changed when initializing the Anjay object, see the
     persistence of EST state needs to be implemented. This is explained in the
     section below.
 
-Persisting EST state
-^^^^^^^^^^^^^^^^^^^^
-
-.. note::
-
-   The full code for the following example can be found in the
-   ``examples/commercial-features/CF-EST`` directory in Anjay sources. Note that
-   to compile and run it, you need to have access to a commercial version of
-   Anjay that includes the EST feature.
-
-The EST state needs to be kept in sync with the state of the Security object, so
-it is usually a good idea to store those two blocks of data in the same place.
-Thus, the persist and restore routines from the
-:doc:`../AdvancedTopics/AT-Persistence` tutorial can be extended as follows:
-
-.. highlight:: c
-.. snippet-source:: examples/commercial-features/CF-EST/src/main.c
-    :emphasize-lines: 16-19
-
-    if (avs_is_err(anjay_security_object_persist(anjay, file_stream))) {
-        avs_log(tutorial, ERROR, "Could not persist Security Object");
-        goto finish;
-    }
-
-    if (avs_is_err(anjay_server_object_persist(anjay, file_stream))) {
-        avs_log(tutorial, ERROR, "Could not persist Server Object");
-        goto finish;
-    }
-
-    if (avs_is_err(anjay_attr_storage_persist(anjay, file_stream))) {
-        avs_log(tutorial, ERROR, "Could not persist LwM2M attribute storage");
-        goto finish;
-    }
-
-    if (avs_is_err(anjay_est_state_persist(anjay, file_stream))) {
-        avs_log(tutorial, ERROR, "Could not persist EST state");
-        goto finish;
-    }
-
-.. highlight:: c
-.. snippet-source:: examples/commercial-features/CF-EST/src/main.c
-    :emphasize-lines: 16-19
-
-    if (avs_is_err(anjay_security_object_restore(anjay, file_stream))) {
-        avs_log(tutorial, ERROR, "Could not restore Security Object");
-        goto finish;
-    }
-
-    if (avs_is_err(anjay_server_object_restore(anjay, file_stream))) {
-        avs_log(tutorial, ERROR, "Could not restore Server Object");
-        goto finish;
-    }
-
-    if (avs_is_err(anjay_attr_storage_restore(anjay, file_stream))) {
-        avs_log(tutorial, ERROR, "Could not restore LwM2M attribute storage");
-        goto finish;
-    }
-
-    if (avs_is_err(anjay_est_state_restore(anjay, file_stream))) {
-        avs_log(tutorial, ERROR, "Could not restore EST state");
-        goto finish;
-    }
-
-In the example, the state is persisted when exiting the application, but it
-might be a good idea to do it periodically or after each change. The
-`anjay_est_state_is_ready_for_persistence()
-<../api/api_generated/function_core_8h_1a02394aecc7e6c616ced0ed6157da8ff7.html>`_ function can be useful
-for this purpose. It is intended to be used in a similar manner to functions
-such as `anjay_security_object_is_modified()
-<../api/api_generated/function_security_8h_1a25a9fbd4f84f05a8a2ce50f526c7bc77.html>`_, however it will
-also return ``false`` if EST operation is in progress, because in contrast to
-data model objects, the EST state cannot be rolled back.
-
-The simplest way to use these functions would be to skip persisting data if
-there is no new data ready to be persisted:
-
-.. highlight:: c
-.. snippet-source:: examples/commercial-features/CF-EST/src/main.c
-    :emphasize-lines: 4
-
-    if ((!anjay_security_object_is_modified(anjay)
-         && !anjay_server_object_is_modified(anjay)
-         && !anjay_attr_storage_is_modified(anjay))
-            || !anjay_est_state_is_ready_for_persistence(anjay)) {
-        avs_log(tutorial, INFO,
-                "Persistence not necessary - NOT persisting objects");
-        return 0;
-    }
-
-However, please take note of the following warning:
-
-.. important::
-
-    If ``anjay_est_state_is_ready_for_persistence()`` returns ``false``, the
-    subsequent call to ``anjay_est_state_persist()`` will return an error. This
-    error needs to be handled, and to make sure that *some* valid data is
-    persisted, you should make sure that the original state of the persistence
-    file (or flash memory block, etc.) is restored in that case.
-
-    In the example, this is done by never calling
-    ``anjay_est_state_is_ready_for_persistence()`` in such a situation.
-
-.. important::
-
-    Unless :ref:`HSM-based security <cf-est-hsm>` is used, the persistence
-    stream **will contain cryptographic credentials, including private keys**.
-    Please consider this when choosing the storage location for this data.
-
 .. _cf-est-config:
 
 Configuring EST behavior
@@ -264,12 +154,16 @@ subsystem:
 
 .. highlight:: c
 .. snippet-source:: examples/commercial-features/CF-EST/src/main.c
-    :emphasize-lines: 7-14
+    :emphasize-lines: 10-17
 
     const anjay_configuration_t CONFIG = {
         .endpoint_name = argv[1],
         .in_buffer_size = 4000,
         .out_buffer_size = 4000,
+        .persistence_open_cb = persistence_open,
+        .persistence_close_cb = persistence_close,
+        .persistence_failure_cb = persistence_failure,
+        .persistence_cb_arg = (void *) &ctx,
 
         .trust_store_certs = avs_crypto_certificate_chain_info_from_file(
                 "/etc/ssl/certs/ca-certificates.crt"),
@@ -318,6 +212,12 @@ Here's a quick description of the settings used:
   available mode is available in the `anjay_est_cacerts_policy_t Enum Reference
   <../api/api_generated/enum_core_8h_1a150879e082c4c2355393dab23bacddba.html#_CPPv426anjay_est_cacerts_policy_t>`_
 
+.. note::
+
+    For information on what happens when all re-enrollment (SREN) attempts are
+    exhausted or other errors occur during EST, see
+    :doc:`../AdvancedTopics/AT-ESTErrorHandling`.
+
 .. _cf-est-hsm:
 
 Using EST with hardware security modules
@@ -334,138 +234,134 @@ When Anjay also has the hardware security module support (available as a
 separate commercial feature) compiled in, the EST module can easily be
 configured to use it for generating and storing the security credentials.
 
-The variant of the example application that uses PKCS#11 hardware cryptography
-engine specifies additional fields in the ``anjay_configuration_t`` structure:
+The PKCS#11 example registers ``hsm_query_mapper`` and an address buffer in
+``anjay_configuration_t``. The mapper returns a distinct address for each EST
+credential kind, logical slot and partition. The example uses separate labels
+for the key, client certificate and CA certificates, and supports eight CA
+certificate slots:
 
 .. highlight:: c
 .. snippet-source:: examples/commercial-features/CF-EST-PKCS11/src/main.c
-    :emphasize-lines: 20-25
 
-    char EST_CACERTS_ADDRESS_BUF[256];
+    #define HSM_MAX_LOGICAL_SLOTS 8
 
-    srand(time(NULL));
+    // ...
 
-    const anjay_configuration_t CONFIG = {
-        .endpoint_name = argv[1],
-        .in_buffer_size = 4000,
-        .out_buffer_size = 4000,
+    static avs_error_t hsm_query_mapper(const char **out_address,
+                                        const anjay_hsm_query_t *query,
+                                        void *arg) {
+        const char *object;
+        unsigned slot = 0;
+        switch (query->kind) {
+        case ANJAY_HSM_QUERY_KIND_EST_KEY:
+            object = "EstClientKey";
+            break;
+        case ANJAY_HSM_QUERY_KIND_EST_CLIENT_CERT:
+            object = "EstClientCert";
+            break;
+        case ANJAY_HSM_QUERY_KIND_EST_CA_CERT:
+            object = "EstCaCert";
+            slot = query->args.est_ca_cert.slot;
+            // Both partitions are available for CA certificate slots 0 through 7.
+            if (slot >= HSM_MAX_LOGICAL_SLOTS) {
+                return avs_errno(AVS_ENOSPC);
+            }
+            break;
+        default:
+            return ANJAY_ERR_HSM_NO_OFFLOAD;
+        }
 
-        .trust_store_certs = avs_crypto_certificate_chain_info_from_file(
-                "/etc/ssl/certs/ca-certificates.crt"),
-        .est_reenroll_config = &(const anjay_est_reenroll_config_t) {
-            .enable = true,
-            .nominal_usage = 0.8,
-            .max_margin = avs_time_duration_from_scalar(7, AVS_TIME_DAY),
-            .sren_attempts_count = 5
-        },
-        .est_cacerts_policy = ANJAY_EST_CACERTS_FOR_EST_SECURITY,
+        // Keep managed locations separate from initial and legacy credentials.
+        char *buf = (char *) arg;
+        int length = snprintf(
+                buf, 256, "pkcs11:token=MyToken;object=%s-%u-%c;pin-value=1234",
+                object, slot,
+                query->partition == ANJAY_HSM_QUERY_PARTITION_A ? 'A' : 'B');
+        if (length < 0 || length >= 256) {
+            return avs_errno(AVS_ENOSPC);
+        }
+        *out_address = buf;
+        return AVS_OK;
+    }
 
-        .est_engine_key_address =
-                "pkcs11:token=MyToken;object=EstClientKey;pin-value=1234",
-        .est_engine_cert_address =
-                "pkcs11:token=MyToken;object=EstClientCert;pin-value=1234",
-        .est_engine_cacerts_address_gen_cb = est_crts_address_gen,
-        .est_engine_cacerts_address_gen_cb_arg = EST_CACERTS_ADDRESS_BUF
-    };
-
-.. important::
-
-    The "addresses" (also sometimes referred to as "query strings") in this
-    example are PKCS#11 URIs. However, the format of these strings is
-    dependent on the hardware security engine used. Please refer to the
-    documentation of the module you're using (PKCS#11, PSA, IoT SAFE etc.), or
-    its implementation if you have implemented one yourself.
-
-.. highlight:: none
+The returned address is copied by Anjay, so the callback can reuse the buffer
+passed through ``hsm_query_mapper_arg``. The mapper returns
+``ANJAY_ERR_HSM_NO_OFFLOAD`` for the other credential kinds. Address syntax is
+specific to the HSM backend; see :doc:`CF-HSM` for the callback contract and
+addressing rules.
 
 .. note::
 
-    When the examples are compiled automatically (e.g. using
-    ``make commercial_feature_examples``), the Anjay library is configured to
-    use the PKCS#11 backend.
-
-    To run it, the PKCS#11 module library needs to be specified via the
-    ``PKCS11_MODULE_PATH`` environment variable, for example::
+    To run the PKCS#11 example, set ``PKCS11_MODULE_PATH`` to the module
+    library, for example::
 
         env PKCS11_MODULE_PATH=/usr/lib/softhsm/libsofthsm2.so ./anjay-est-pkcs11 {endpoint-name}
 
-Here's a quick description of the settings used:
-
-* `est_engine_key_address
-  <../api/api_generated/structanjay__configuration.html#_CPPv4N19anjay_configuration22est_engine_key_addressE>`_
-  specifies the address at which the client's private key will be generated
-  during the EST enrollment process
-
-  * Note: in case of PKCS#11, two objects will be generated, separate for the
-    private and public keys; these will share the same label
-
-* `est_engine_cert_address
-  <../api/api_generated/structanjay__configuration.html#_CPPv4N19anjay_configuration23est_engine_cert_addressE>`_
-  specifies the address at which the client's public certificate will be stored
-  after having been provisioned by the EST server
-
-* `est_engine_cacerts_address_gen_cb
-  <../api/api_generated/structanjay__configuration.html#_CPPv4N19anjay_configuration33est_engine_cacerts_address_gen_cbE>`_
-  is set to a pointer to the function that will be used for generating addresses
-  at which the trusted certificates provisioned via the ``/est/crts`` operation
-  will be stored
-
-  * This generation function is necessary because there might be multiple
-    trusted certificates, so a single address is not sufficient
-
-  * `est_engine_cacerts_address_gen_cb_arg
-    <../api/api_generated/structanjay__configuration.html#_CPPv4N19anjay_configuration37est_engine_cacerts_address_gen_cb_argE>`_
-    can be used to specify any opaque argument that will be passed to that
-    function; in this example it points to a buffer that will be used to store
-    the generated addresses, but you are free to use this argument in any way
-    you wish
-
-  * In this example application, the following function is used:
-
-    .. highlight:: c
-    .. snippet-source:: examples/commercial-features/CF-EST-PKCS11/src/main.c
-
-        static const char *est_crts_address_gen(void *arg,
-                                                const void *x509_der_data,
-                                                size_t x509_der_data_size) {
-            (void) x509_der_data;
-            (void) x509_der_data_size;
-
-            char *buf = (char *) arg;
-            sprintf(buf, "pkcs11:token=MyToken;object=CaCert%d;pin-value=1234", rand());
-            return buf;
-        }
-
-  * The example function generates the addresses based on a random number;
-    however, the actual DER-encoded certificate is passed to this function as
-    well so that you may choose to generate the address based on the contents of
-    the certificate
-
-  * The returned string is copied by the library, so reusing the same buffer for
-    multiple calls is OK. See `anjay_est_engine_cacert_address_gen_t
-    <../api/api_generated/typedef_core_8h_1a9d019635ff7787fab2b88b29f37bbdb6.html#_CPPv437anjay_est_engine_cacert_address_gen_t>`_
-    for details on this callback's semantics.
+Persisting EST state
+^^^^^^^^^^^^^^^^^^^^
 
 .. note::
 
-    You may specify only some of the above arguments, and leave others as
-    ``NULL``. Software handling will be used for any credentials for which
-    hardware engine addresses are not provided.
+   The full code for the following example can be found in the
+   ``examples/commercial-features/CF-EST`` directory in Anjay sources. Note that
+   to compile and run it, you need to have access to a commercial version of
+   Anjay that includes the EST feature.
+
+The EST and PKCS#11 examples set the persistence open and close callbacks
+to store EST and built-in object state in two alternating files. Each
+example restores that state after installing the Security and Server
+objects. If both files are absent, the examples use their initial settings.
+If a file is present and restore fails, the example reports an error and exits.
+
+.. note::
+
+   Synchronize the real-time clock before restoring the saved state. Anjay
+   uses this clock to schedule the next SREN attempt. For guidance on clock
+   synchronization, see :doc:`/PortingGuideForNonPOSIXPlatforms/TimeAPI`.
+
+.. highlight:: c
+.. snippet-source:: examples/commercial-features/CF-EST/src/main.c
+
+    static bool persistence_exists(void) {
+        struct stat info;
+        bool file_A_exists = lstat(PERSISTENCE_FILENAME_LOC_A, &info) == 0;
+        bool file_B_exists = lstat(PERSISTENCE_FILENAME_LOC_B, &info) == 0;
+
+        return file_A_exists || file_B_exists;
+    }
+
+    // ...
+
+    if (persistence_exists()) {
+        if (avs_is_err(anjay_persistence_restore_state(g_anjay))) {
+            avs_log(tutorial, ERROR, "Could not restore Anjay state.");
+            goto cleanup;
+        }
+    } else {
+        avs_log(tutorial, INFO,
+                "No persistence files. Using default settings.");
+        if (initialize_objects_with_default_settings(g_anjay)) {
+            goto cleanup;
+        }
+    }
+
+For details on how to set up persistence, see
+:doc:`/AdvancedTopics/AT-Persistence`.
+
+.. important::
+
+    Unless :ref:`HSM-based security <cf-est-hsm>` is used, the persistence
+    stream **will contain cryptographic credentials, including private keys**.
+    Please consider this when choosing the storage location for this data.
 
 HSM-based EST and persistence
 """""""""""""""""""""""""""""
 
-When using hardware security engine for EST, the persistence stream will only
-contain references (addresses) to the security credentials stored there.
-
-The EST module manages the lifecycle of these credentials, so that old ones are
-automatically removed when e.g. a new certificate is re-enrolled.
-
-.. important::
-
-    To ensure that the credentials stored on the HSM and the references in the
-    persistence stream are kept in sync, **all EST-related security credentials
-    stored in the HSM will be removed from it** when cleaning up the Anjay
-    object, unless there have been no changes to them since the last call to
-    ``anjay_est_state_persist()`` or ``anjay_est_state_restore()``.
+Current snapshots identify managed EST credentials by their logical locations;
+the mapper reconstructs their HSM addresses during restore. Legacy external
+HSM references retain their original addresses. Keep the mapping stable and
+reserve locations for both partitions, separate from external credentials.
+See :doc:`../Migrating/MigratingHsmPersistence` for an example of migrating
+legacy state and :doc:`../AdvancedTopics/AT-Persistence` for the persistence
+callbacks.
 

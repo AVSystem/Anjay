@@ -108,6 +108,44 @@
 #define ANJAY_WITH_ATTR_STORAGE
 
 /**
+ * Enable support for restoring Anjay state from the legacy persistence format.
+ *
+ * Enables the following APIs:
+ * - <c>anjay_persistence_restore_legacy_state()</c>
+ * - <c>anjay_restore_legacy_state_cb_t</c> (callback type)
+ * - <c>anjay_security_object_restore_legacy()</c>
+ * - <c>anjay_server_object_restore_legacy()</c>
+ * - <c>anjay_attr_storage_restore_legacy()</c>
+ * - <c>anjay_est_state_restore_legacy()</c>
+ *   IMPORTANT: Only available as part of the EST commercial feature.
+ *   Ignored in the open source version.
+ * - <c>anjay_oscore_object_restore_legacy()</c>
+ *   IMPORTANT: Only available as part of the OSCORE commercial feature.
+ *   Ignored in the open source version.
+ * - <c>anjay_access_control_restore_legacy()</c>
+ *
+ * Each module-specific API also requires its module to be enabled.
+ *
+ * <c>anjay_persistence_restore_legacy_state()</c> invokes an
+ * application-provided callback to restore state saved using the previous
+ * application-managed persistence mechanism and stores the restored state using
+ * the current persistence format.
+ *
+ * Use the <c>anjay_*_restore_legacy()</c> functions inside this callback to
+ * restore the state of individual modules from old persistence files.
+ * The order in which they are called must match the order in which the module
+ * data was originally stored.
+ *
+ * This option is intended for one-time migration when upgrading from older
+ * Anjay versions and can be disabled once legacy restoration is no longer
+ * required.
+ *
+ * Requires <c>AVS_COMMONS_WITH_AVS_PERSISTENCE</c> to be enabled in
+ * avs_commons configuration.
+ */
+/* #undef ANJAY_WITH_RESTORE_LEGACY_STATE_API */
+
+/**
  * Enable support for the <c>anjay_download()</c> API.
  */
 #define ANJAY_WITH_DOWNLOADER
@@ -499,8 +537,9 @@
  * This feature allows security credentials provisioned into the LwM2M Security
  * object to be automatically moved into a hardware security module.
  *
- * Requires <c>ANJAY_WITH_MODULE_SECURITY</c> to be enabled in Anjay
- * configuration, and at least one of
+ * Requires <c>ANJAY_WITH_MODULE_SECURITY</c> and
+ * <c>ANJAY_WITH_SECURITY_STRUCTURED</c> to be enabled in Anjay configuration,
+ * and at least one of
  * <c>AVS_COMMONS_WITH_AVS_CRYPTO_PKI_ENGINE</c> or
  * <c>AVS_COMMONS_WITH_AVS_CRYPTO_PSK_ENGINE</c> to be enabled in avs_commons
  * configuration.
@@ -680,7 +719,6 @@
 /**
  * Enable support for the experimental
  * <c>anjay_ssl_error_cb_t</c> callback.
- * Currently only supported for mbedTLS and custom SSL integration builds
  */
 #define ANJAY_WITH_SSL_ERROR_API
 

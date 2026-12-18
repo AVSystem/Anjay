@@ -555,6 +555,9 @@ that case, it is safe to passively sleep for the period returned by
 In LwM2M 1.0 the use of Queue Mode was handled by Binding parameter, included
 in *Register* and *Update* commands.
 
+For configuration and the behavior of Anjay connections in Queue Mode, see
+:doc:`AdvancedTopics/AT-QueueMode`.
+
 Trigger mode
 ------------
 

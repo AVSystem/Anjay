@@ -30,3 +30,4 @@ LwM2M 1.2.
 
 .. include:: _includes/IncludeFrom313.rst
 .. include:: _includes/IncludeFrom314.rst
+.. include:: _includes/IncludeFrom315.rst
